@@ -4,7 +4,10 @@
  * Visual chord selector for creating chord progressions
  */
 
-import { LitElement, html, css } from 'lit';
+import { LitElement, css, nothing } from 'lit';
+
+import { html } from 'lit/static-html.js';
+import { controlTags, controlIcon, fieldValue, spectrumFormStyles, confirmationDialog } from '../../design-system/spectrum-controls.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { formStyles } from '../../design-system/form-styles.js';
 import '../../design-system/components/sketch-button.js';
@@ -43,6 +46,21 @@ const EXTENSIONS = [
 
 @customElement('chord-progression-creator')
 export class ChordProgressionCreator extends LitElement {
+
+  @property({ type: Boolean, reflect: true })
+  spectrum = false;
+
+  private get tags() { return controlTags(this.spectrum); }
+
+  @state() private confirmation: { message: string; label: string; action: () => void } | null = null;
+  @state() private validationMessage = '';
+  private confirmationTrigger: HTMLElement | null = null;
+
+  private requestConfirmation(message: string, label: string, action: () => void) {
+    const focused = this.shadowRoot?.activeElement;
+    this.confirmationTrigger = focused instanceof HTMLElement ? focused : null;
+    this.confirmation = { message, label, action };
+  }
   @property({ type: Object })
   chordProgressions: Record<string, string[]> = {};
 
@@ -414,7 +432,111 @@ export class ChordProgressionCreator extends LitElement {
       outline: 2px solid var(--sketch-color-focus, #0054b6);
       outline-offset: 2px;
     }
-  `];
+
+    :host([spectrum]) {
+      padding: 4px;
+      box-sizing: border-box;
+      min-width: 0;
+    }
+
+    .minimal-creator {
+      display: flex;
+      flex-direction: column;
+      gap: var(--spectrum-spacing-200);
+      min-width: 0;
+    }
+
+    .library-toolbar {
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-100);
+      min-width: 0;
+    }
+
+    .library-toolbar sp-picker {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .library-toolbar sp-action-button {
+      flex-shrink: 0;
+    }
+
+    .minimal-field {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .builder-fields {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: var(--sketch-form-column-gap, 24px);
+      row-gap: var(--spectrum-spacing-100);
+      align-items: end;
+      padding-block: 4px;
+    }
+
+    .builder-fields .add-chord {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .add-chord .chord-name {
+      font-family: var(--spectrum-code-font-family-stack);
+      font-size: var(--spectrum-body-size-xs);
+      overflow-wrap: anywhere;
+    }
+
+    .sequence-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--spectrum-spacing-100);
+      font-weight: 600;
+    }
+
+    .minimal-creator .preview-chords {
+      align-items: flex-start;
+      gap: var(--spectrum-spacing-100);
+    }
+
+    .minimal-creator .chord-chip {
+      padding: 0 0 0 var(--spectrum-spacing-100);
+      gap: var(--spectrum-spacing-50);
+      border: var(--spectrum-border-width-100) solid var(--spectrum-gray-400);
+      border-radius: var(--spectrum-corner-radius-100);
+      background: var(--spectrum-background-layer-2-color);
+      color: var(--spectrum-neutral-content-color-default);
+      font-family: var(--spectrum-code-font-family-stack);
+      cursor: default;
+      transition: none;
+    }
+
+    .minimal-creator .chord-chip:hover {
+      background: var(--spectrum-background-layer-2-color);
+    }
+
+    .sequence-empty {
+      margin: 0;
+      padding-block: var(--spectrum-spacing-100);
+      color: var(--spectrum-neutral-subdued-content-color-default);
+    }
+
+    .name-toolbar {
+      display: flex;
+      align-items: end;
+      gap: var(--spectrum-spacing-100);
+    }
+
+    .name-toolbar .minimal-field {
+      flex: 1;
+    }
+
+    .name-toolbar .save-progression {
+      flex-shrink: 0;
+    }
+  `, spectrumFormStyles];
 
   updated(changedProperties: Map<string, any>) {
     super.updated(changedProperties);
@@ -437,32 +559,41 @@ export class ChordProgressionCreator extends LitElement {
   }
 
   render() {
+    if (this.spectrum) return this.renderSpectrum();
     const currentChord = this.getCurrentChord();
     const progressionKeys = Object.keys(this.chordProgressions).sort();
 
     return html`
       <div class="creator-container">
+        ${this.validationMessage ? html`<sp-help-text variant="negative" icon role="alert">${this.validationMessage}</sp-help-text>` : ''}
         <!-- Progression Selector with Combined Input -->
         <div class="progression-selector">
           <div class="progression-input-group">
             <!-- Text input for progression name -->
-            <input type="text" class="sketch-input"
-              class="progression-name-input"
+            ${this.spectrum ? html`<sp-field-label for="progression-name">Progression name</sp-field-label>` : ''}
+            <${this.tags.text} type="text" class=${this.spectrum ? 'progression-name-input' : 'sketch-input progression-name-input'}
+              label="Progression name" id="progression-name"
               placeholder="Enter progression name..."
               .value=${this.progressionName}
-              @input=${(e: Event) => this.progressionName = (e.target as HTMLInputElement).value}>
+              @input=${(e: Event) => this.progressionName = fieldValue(e)} size=${this.spectrum ? 'xl' : undefined}></${this.tags.text}>
 
             <!-- Dropdown button -->
-            <div class="dropdown-container">
-              <button
+            ${this.spectrum ? html`
+              <sp-field-label for="saved-progressions">Saved progressions</sp-field-label>
+              <sp-picker id="saved-progressions" label="Saved progressions" size="xl" .value=${this.selectedProgressionKey ?? ''}
+                @change=${(event: Event) => this.selectFromDropdown(fieldValue(event))}>
+                ${progressionKeys.map(key => html`<sp-menu-item value=${key}>${key}</sp-menu-item>`)}
+              </sp-picker>
+            ` : html`<div class="dropdown-container">
+              <${this.tags.action}
                 class="dropdown-button"
                 @click=${this.toggleDropdown}
                 @blur=${() => setTimeout(() => this.closeDropdown(), 200)}
-                title="Select existing progression">
+                title="Select existing progression" size=${this.spectrum ? 'xl' : undefined}>
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 6">
                   <path d="M5 6L0 0h10z"/>
                 </svg>
-              </button>
+              </${this.tags.action}>
 
               ${this.dropdownOpen ? html`
                 <ul class="dropdown-menu">
@@ -482,25 +613,25 @@ export class ChordProgressionCreator extends LitElement {
                   )}
                 </ul>
               ` : ''}
-            </div>
+            </div>`}
 
             <!-- Action buttons (New and Delete) -->
             <div class="action-buttons">
-              <sketch-button variant="secondary"
-                size="s"
+              <${this.tags.button} variant="secondary"
+                size=${this.spectrum ? 'xl' : 's'}
                 @click=${this.createNew}
                 title="Create new progression">
-                <sketch-icon slot="icon" name="add"></sketch-icon>
+                ${controlIcon(this.spectrum, 'add')}
                 New
-              </sketch-button>
-              <sketch-button variant="secondary"
-                size="s"
+              </${this.tags.button}>
+              <${this.tags.button} variant="secondary"
+                size=${this.spectrum ? 'xl' : 's'}
                 ?disabled=${!this.isEditing}
                 @click=${this.deleteProgression}
                 title=${this.isEditing ? `Delete "${this.selectedProgressionKey}"` : 'Select a progression to delete'}>
-                <sketch-icon slot="icon" name="delete"></sketch-icon>
+                ${controlIcon(this.spectrum, 'delete')}
                 Delete
-              </sketch-button>
+              </${this.tags.button}>
             </div>
           </div>
         </div>
@@ -515,12 +646,12 @@ export class ChordProgressionCreator extends LitElement {
                   (chord, index) => html`
                     <div class="chord-chip">
                       ${chord}
-                      <sketch-button variant="quiet"
-                        size="xs"
+                      <${this.tags.quietButton} variant="quiet"
+                        size=${this.spectrum ? 'xl' : 'xs'}
                         quiet
-                        @click=${() => this.removeChord(index)}>
-                        <sketch-icon slot="icon" name="close"></sketch-icon>
-                      </sketch-button>
+                        @click=${() => this.removeChord(index)} aria-label="Close">
+                        ${controlIcon(this.spectrum, 'close')}
+                      </${this.tags.quietButton}>
                     </div>
                   `
                 )}
@@ -529,19 +660,19 @@ export class ChordProgressionCreator extends LitElement {
 
         <!-- Actions -->
         <div class="actions">
-          <sketch-button
+          <${this.tags.button}
             variant="accent"
             ?disabled=${this.isInvalidAccidental()}
-            @click=${() => this.addChord(currentChord)}>
+            @click=${() => this.addChord(currentChord)} size=${this.spectrum ? 'xl' : undefined}>
             Add ${currentChord}
-          </sketch-button>
-          <sketch-button variant="secondary" @click=${this.clearAll}>Clear All</sketch-button>
-          <sketch-button
+          </${this.tags.button}>
+          <${this.tags.button} variant="secondary" @click=${this.clearAll} size=${this.spectrum ? 'xl' : undefined}>Clear All</${this.tags.button}>
+          <${this.tags.button}
             variant="primary"
             ?disabled=${this.progressionName.trim() === '' || this.selectedChords.length === 0}
-            @click=${this.saveProgression}>
+            @click=${this.saveProgression} size=${this.spectrum ? 'xl' : undefined}>
             ${this.isEditing ? 'Update' : 'Save'} Progression
-          </sketch-button>
+          </${this.tags.button}>
         </div>
 
         <!-- Chord Builder -->
@@ -554,21 +685,21 @@ export class ChordProgressionCreator extends LitElement {
             <div class="button-group">
               ${ROOTS.map(
                 (root) => html`
-                  <button
+                  <${this.tags.action}
                     class="option-button ${this.selectedRoot === root ? 'selected' : ''}"
-                    @click=${() => (this.selectedRoot = root)}>
+                    @click=${() => (this.selectedRoot = root)} size=${this.spectrum ? 'xl' : undefined} ?selected=${this.spectrum && (this.selectedRoot === root)} @change=${(event: Event) => event.preventDefault()}>
                     ${root}
-                  </button>
+                  </${this.tags.action}>
                 `
               )}
               <div class="button-divider"></div>
               ${ACCIDENTALS.map((acc) => html`
-                <button
+                <${this.tags.action}
                   class="option-button ${this.selectedAccidental === acc.value ? 'selected' : ''}"
                   ?disabled=${this.isAccidentalDisabled(acc.value)}
-                  @click=${() => (this.selectedAccidental = acc.value)}>
+                  @click=${() => (this.selectedAccidental = acc.value)} size=${this.spectrum ? 'xl' : undefined} ?selected=${this.spectrum && (this.selectedAccidental === acc.value)} @change=${(event: Event) => event.preventDefault()}>
                   ${acc.label}
-                </button>
+                </${this.tags.action}>
               `)}
             </div>
           </div>
@@ -579,11 +710,11 @@ export class ChordProgressionCreator extends LitElement {
             <div class="button-group">
               ${QUALITIES.map(
                 (qual) => html`
-                  <button
+                  <${this.tags.action}
                     class="option-button ${this.selectedQuality === qual.value ? 'selected' : ''}"
-                    @click=${() => (this.selectedQuality = qual.value)}>
+                    @click=${() => (this.selectedQuality = qual.value)} size=${this.spectrum ? 'xl' : undefined} ?selected=${this.spectrum && (this.selectedQuality === qual.value)} @change=${(event: Event) => event.preventDefault()}>
                     ${qual.label}
-                  </button>
+                  </${this.tags.action}>
                 `
               )}
             </div>
@@ -601,18 +732,123 @@ export class ChordProgressionCreator extends LitElement {
                    this.selectedQuality === 'sus4');
 
                 return html`
-                  <button
+                  <${this.tags.action}
                     class="option-button ${this.selectedExtension === ext.value ? 'selected' : ''}"
                     ?disabled=${isInvalidExtension}
-                    @click=${() => (this.selectedExtension = ext.value)}>
+                    @click=${() => (this.selectedExtension = ext.value)} size=${this.spectrum ? 'xl' : undefined} ?selected=${this.spectrum && (this.selectedExtension === ext.value)} @change=${(event: Event) => event.preventDefault()}>
                     ${ext.label}
-                  </button>
+                  </${this.tags.action}>
                 `;
               })}
             </div>
           </div>
         </div>
       </div>
+      ${this.spectrum ? confirmationDialog(Boolean(this.confirmation), 'Confirm progression change',
+        this.confirmation?.message ?? '', this.confirmation?.label ?? 'Confirm',
+        () => { const action = this.confirmation?.action; this.confirmation = null; action?.(); },
+        () => { this.confirmation = null; }, this.confirmationTrigger) : ''}
+    `;
+  }
+
+  private renderSpectrum() {
+    const currentChord = this.getCurrentChord();
+    const progressionKeys = Object.keys(this.chordProgressions).sort();
+    const extensionsDisabled = ['5', 'sus2', 'sus4'].includes(this.selectedQuality);
+    return html`
+      <div class="minimal-creator">
+        ${this.validationMessage ? html`<sp-help-text variant="negative" icon role="alert">${this.validationMessage}</sp-help-text>` : nothing}
+        <div class="library-toolbar">
+          <sp-picker id="saved-progressions" label="Saved progressions" size="l"
+            ?disabled=${progressionKeys.length === 0} .value=${this.selectedProgressionKey ?? ''}
+            @change=${(event: Event) => this.selectFromDropdown(fieldValue(event))}>
+            ${progressionKeys.map(key => html`<sp-menu-item value=${key}>${key}</sp-menu-item>`)}
+          </sp-picker>
+          <sp-action-button quiet size="l" label="New progression" title="New progression" @click=${this.createNew}>
+            ${controlIcon(true, 'add')}
+          </sp-action-button>
+          <sp-action-button quiet size="l" label="Delete" title="Delete progression"
+            ?disabled=${!this.isEditing} @click=${this.deleteProgression}>
+            ${controlIcon(true, 'delete')}
+          </sp-action-button>
+        </div>
+        <div class="name-toolbar">
+          <div class="minimal-field">
+            <sp-field-label for="progression-name">Progression name</sp-field-label>
+            <sp-textfield id="progression-name" label="Progression name" size="l" placeholder="Name this progression"
+              .value=${this.progressionName}
+              @input=${(event: Event) => { this.progressionName = fieldValue(event); this.validationMessage = ''; }}>
+            </sp-textfield>
+          </div>
+          <sp-button class="save-progression" variant="primary" size="l"
+            aria-label=${this.isEditing ? 'Update Progression' : 'Save Progression'}
+            ?disabled=${this.progressionName.trim() === '' || this.selectedChords.length === 0} @click=${this.saveProgression}>
+            ${this.isEditing ? 'Update' : 'Save'}
+          </sp-button>
+        </div>
+        <div class="builder-fields" role="group" aria-label="Build chord">
+          <div class="minimal-field">
+            <sp-field-label for="chord-root">Root</sp-field-label>
+            <sp-picker id="chord-root" label="Root" size="l" .value=${this.selectedRoot + this.selectedAccidental}
+              @change=${(event: Event) => {
+                const value = fieldValue(event);
+                this.selectedRoot = value.charAt(0);
+                this.selectedAccidental = value.slice(1);
+              }}>
+              ${ROOTS.map(root => ACCIDENTALS.map(accidental => this.isAccidentalDisabled(accidental.value, root) ? nothing : html`
+                <sp-menu-item value=${root + accidental.value}>${root}${accidental.value ? accidental.label : ''}</sp-menu-item>
+              `))}
+            </sp-picker>
+          </div>
+          <div class="minimal-field">
+            <sp-field-label for="chord-quality">Quality</sp-field-label>
+            <sp-picker id="chord-quality" label="Quality" size="l" .value=${this.selectedQuality || 'major'}
+              @change=${(event: Event) => {
+                const value = fieldValue(event);
+                this.selectedQuality = value === 'major' ? '' : value;
+              }}>
+              ${QUALITIES.map(quality => html`<sp-menu-item value=${quality.value || 'major'}>${quality.label}</sp-menu-item>`)}
+            </sp-picker>
+          </div>
+          <div class="minimal-field">
+            <sp-field-label for="chord-extension">Extension</sp-field-label>
+            <sp-picker id="chord-extension" label="Extension" size="l" ?disabled=${extensionsDisabled}
+              .value=${this.selectedExtension || 'none'} @change=${(event: Event) => {
+                const value = fieldValue(event);
+                this.selectedExtension = value === 'none' ? '' : value;
+              }}>
+              ${EXTENSIONS.map(extension => html`<sp-menu-item value=${extension.value || 'none'}>${extension.label}</sp-menu-item>`)}
+            </sp-picker>
+          </div>
+          <sp-button class="add-chord" variant="accent" size="l" aria-label=${`Add ${currentChord}`}
+            ?disabled=${this.isInvalidAccidental()} @click=${() => this.addChord(currentChord)}>
+            Add <span class="chord-name">${currentChord}</span>
+          </sp-button>
+        </div>
+        <div role="group" aria-label="Progression chords">
+          <div class="sequence-header">
+            <span>Chords (${this.selectedChords.length})</span>
+            ${this.selectedChords.length ? html`<sp-action-button quiet size="l" @click=${this.clearAll}>Clear</sp-action-button>` : nothing}
+          </div>
+          ${this.selectedChords.length === 0 ? html`<p class="sequence-empty">Add chords to build your progression.</p>` : html`
+            <div class="preview-chords" role="list" aria-label="Chord sequence">
+              ${this.selectedChords.map((chord, index) => html`
+                <div class="chord-chip" role="listitem">
+                  <span>${chord}</span>
+                  <sp-action-button quiet size="l" label=${`Remove ${chord}, chord ${index + 1}`}
+                    title=${`Remove ${chord}`} @click=${() => this.removeChord(index)}>
+                    ${controlIcon(true, 'close')}
+                  </sp-action-button>
+                </div>
+              `)}
+            </div>
+          `}
+        </div>
+      </div>
+      ${confirmationDialog(Boolean(this.confirmation), 'Confirm progression change',
+        this.confirmation?.message ?? '', this.confirmation?.label ?? 'Confirm',
+        () => { const action = this.confirmation?.action; this.confirmation = null; action?.(); },
+        () => { this.confirmation = null; }, this.confirmationTrigger)}
     `;
   }
 
@@ -621,9 +857,7 @@ export class ChordProgressionCreator extends LitElement {
    * E# and B# are enharmonic to F and C (invalid)
    * Fb and Cb are enharmonic to E and B (invalid)
    */
-  private isAccidentalDisabled(accidentalValue: string): boolean {
-    const root = this.selectedRoot;
-
+  private isAccidentalDisabled(accidentalValue: string, root = this.selectedRoot): boolean {
     // E# and B# are enharmonic equivalents (E# = F, B# = C)
     if ((root === 'E' || root === 'B') && accidentalValue === '#') {
       return true;
@@ -717,12 +951,14 @@ export class ChordProgressionCreator extends LitElement {
     this.closeDropdown();
   }
 
-  private deleteProgression() {
+  private deleteProgression(confirmed: boolean | Event = false) {
     if (!this.selectedProgressionKey) return;
 
-    if (!confirm(`Delete progression "${this.selectedProgressionKey}"?`)) {
+    if (this.spectrum && confirmed !== true) {
+      this.requestConfirmation(`Delete progression "${this.selectedProgressionKey}"?`, 'Delete', () => this.deleteProgression(true));
       return;
     }
+    if (!this.spectrum && !confirm(`Delete progression "${this.selectedProgressionKey}"?`)) return;
 
     const updated = { ...this.chordProgressions };
     delete updated[this.selectedProgressionKey];
@@ -742,22 +978,29 @@ export class ChordProgressionCreator extends LitElement {
     this.loadProgression(null);
   }
 
-  private clearAll() {
+  private clearAll(confirmed: boolean | Event = false) {
     if (this.selectedChords.length > 0) {
-      if (confirm('Clear all chords from the progression?')) {
+      if (this.spectrum && confirmed !== true) {
+        this.requestConfirmation('Clear all chords from the progression?', 'Clear', () => this.clearAll(true));
+        return;
+      }
+      if (this.spectrum || confirm('Clear all chords from the progression?')) {
         this.selectedChords = [];
       }
     }
   }
 
-  private saveProgression() {
+  private saveProgression(confirmed: boolean | Event = false) {
+    this.validationMessage = '';
     const name = this.progressionName.trim();
     if (!name) {
+      if (this.spectrum) { this.validationMessage = 'Please enter a progression name.'; return; }
       alert('Please enter a progression name');
       return;
     }
 
     if (this.selectedChords.length === 0) {
+      if (this.spectrum) { this.validationMessage = 'Please select at least one chord.'; return; }
       alert('Please select at least one chord');
       return;
     }
@@ -765,10 +1008,12 @@ export class ChordProgressionCreator extends LitElement {
     // If editing, check if name changed
     const isRenamingExisting = this.isEditing && this.selectedProgressionKey !== name;
 
-    if (isRenamingExisting && name in this.chordProgressions) {
-      if (!confirm(`A progression named "${name}" already exists. Overwrite it?`)) {
+    if (name in this.chordProgressions && name !== this.selectedProgressionKey) {
+      if (this.spectrum && confirmed !== true) {
+        this.requestConfirmation(`A progression named "${name}" already exists. Overwrite it?`, 'Overwrite', () => this.saveProgression(true));
         return;
       }
+      if (!this.spectrum && !confirm(`A progression named "${name}" already exists. Overwrite it?`)) return;
     }
 
     let updated = { ...this.chordProgressions };
@@ -813,5 +1058,3 @@ declare global {
     'chord-progression-creator': ChordProgressionCreator;
   }
 }
-
-

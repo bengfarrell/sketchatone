@@ -9,7 +9,10 @@
  * - Button detection for easy setup
  */
 
-import { LitElement, html, PropertyValues, nothing } from 'lit';
+import { LitElement, PropertyValues, nothing } from 'lit';
+
+import { html } from 'lit/static-html.js';
+import { controlTags, controlIcon, fieldValue, numberValue, spectrumFormStyles } from '../../design-system/spectrum-controls.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { formStyles } from '../../design-system/form-styles.js';
 import '../../design-system/components/sketch-button.js';
@@ -72,7 +75,13 @@ type ActionTargetType = 'button' | 'group' | 'startup';
 
 @customElement('action-rules-config')
 export class ActionRulesConfigComponent extends LitElement {
-  static styles = [formStyles, styles];
+
+  @property({ type: Boolean, reflect: true })
+  spectrum = false;
+
+  private get tags() { return controlTags(this.spectrum); }
+
+  static styles = [formStyles, styles, spectrumFormStyles];
 
   @property({ type: Object })
   config?: ActionRulesConfig;
@@ -477,8 +486,7 @@ export class ActionRulesConfigComponent extends LitElement {
   }
 
   private handleActionChange(e: Event) {
-    const picker = e.target as HTMLSelectElement;
-    this.formAction = picker.value;
+    this.formAction = fieldValue(e);
 
     // Initialize params with defaults
     const actionDef = this.actions.find((a) => a.value === this.formAction);
@@ -662,6 +670,7 @@ export class ActionRulesConfigComponent extends LitElement {
 
   // Render methods
   private renderActionsListContent() {
+    if (this.spectrum) return this.renderSpectrumActionsList();
     const rules = this.config?.rules ?? [];
     const groupRules = this.config?.groupRules ?? [];
     const startupRules = this.config?.startupRules ?? [];
@@ -683,12 +692,12 @@ export class ActionRulesConfigComponent extends LitElement {
                       <span class="rule-button-id">${this.formatButtonLabel(rule.button)}</span>
                       <span class="rule-trigger">${rule.trigger ?? 'release'}</span>
                       <div class="rule-actions">
-                        <sketch-button variant="quiet" size="s" @click=${() => this.openEditButtonRuleForm(rule)}>
-                          <sketch-icon slot="icon" name="edit"></sketch-icon>
-                        </sketch-button>
-                        <sketch-button variant="quiet" size="s" @click=${() => this.deleteRule(rule.id)}>
-                          <sketch-icon slot="icon" name="delete"></sketch-icon>
-                        </sketch-button>
+                        <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.openEditButtonRuleForm(rule)} aria-label="Edit">
+                          ${controlIcon(this.spectrum, 'edit')}
+                        </${this.tags.quietButton}>
+                        <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.deleteRule(rule.id)} aria-label="Delete">
+                          ${controlIcon(this.spectrum, 'delete')}
+                        </${this.tags.quietButton}>
                       </div>
                     </div>
                     <span class="rule-action">${this.formatAction(rule.action)}</span>
@@ -706,12 +715,12 @@ export class ActionRulesConfigComponent extends LitElement {
                       <span class="rule-button-id">${group?.name ?? 'Unknown Group'}</span>
                       <span class="rule-trigger">${rule.trigger ?? 'release'}</span>
                       <div class="rule-actions">
-                        <sketch-button variant="quiet" size="s" @click=${() => this.openEditGroupRuleForm(rule)}>
-                          <sketch-icon slot="icon" name="edit"></sketch-icon>
-                        </sketch-button>
-                        <sketch-button variant="quiet" size="s" @click=${() => this.deleteGroupRule(rule.id)}>
-                          <sketch-icon slot="icon" name="delete"></sketch-icon>
-                        </sketch-button>
+                        <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.openEditGroupRuleForm(rule)} aria-label="Edit">
+                          ${controlIcon(this.spectrum, 'edit')}
+                        </${this.tags.quietButton}>
+                        <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.deleteGroupRule(rule.id)} aria-label="Delete">
+                          ${controlIcon(this.spectrum, 'delete')}
+                        </${this.tags.quietButton}>
                       </div>
                     </div>
                     <span class="rule-action">${rule.action.type === 'chord-mode'
@@ -729,12 +738,12 @@ export class ActionRulesConfigComponent extends LitElement {
                     <span class="startup-icon">⚡</span>
                     <span class="rule-action">${rule.name}: ${this.formatAction(rule.action)}</span>
                     <div class="rule-actions">
-                      <sketch-button variant="quiet" size="s" @click=${() => this.openEditStartupRuleForm(rule)}>
-                        <sketch-icon slot="icon" name="edit"></sketch-icon>
-                      </sketch-button>
-                      <sketch-button variant="quiet" size="s" @click=${() => this.deleteStartupRule(rule.id)}>
-                        <sketch-icon slot="icon" name="delete"></sketch-icon>
-                      </sketch-button>
+                      <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.openEditStartupRuleForm(rule)} aria-label="Edit">
+                        ${controlIcon(this.spectrum, 'edit')}
+                      </${this.tags.quietButton}>
+                      <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.deleteStartupRule(rule.id)} aria-label="Delete">
+                        ${controlIcon(this.spectrum, 'delete')}
+                      </${this.tags.quietButton}>
                     </div>
                   </div>
                 `
@@ -744,15 +753,83 @@ export class ActionRulesConfigComponent extends LitElement {
     `;
   }
 
+  private describeAction(action: ActionDefinition): string {
+    if (!action) return 'None';
+    const name = Array.isArray(action) ? action[0] : action;
+    const label = this.actions.find(item => item.value === name)?.label ?? name;
+    return Array.isArray(action) && action.length > 1
+      ? `${label} (${action.slice(1).join(', ')})` : label;
+  }
+
+  private renderSpectrumActionsList() {
+    const triggers: Record<TriggerType, string> = { press: 'On press', release: 'On release', hold: 'While held' };
+    const summaries = [
+      ...(this.config?.rules ?? []).map(rule => ({
+        id: rule.id, name: rule.name, kind: 'Button', target: this.formatButtonLabel(rule.button),
+        trigger: triggers[rule.trigger ?? 'release'], action: this.describeAction(rule.action),
+        active: this.isRuleTriggered(rule.id),
+        edit: () => this.openEditButtonRuleForm(rule), remove: () => this.deleteRule(rule.id),
+      })),
+      ...(this.config?.groupRules ?? []).map(rule => ({
+        id: rule.id, name: rule.name, kind: 'Group',
+        target: this.config?.groups.find(group => group.id === rule.groupId)?.name ?? 'Unknown Group',
+        trigger: triggers[rule.trigger ?? 'release'],
+        action: rule.action.type === 'chord-mode' ? 'Chord Mode'
+          : `Chord Progression: ${rule.action.progression ?? ''}${typeof rule.action.octave === 'number' ? ` (Octave ${rule.action.octave})` : ''}`,
+        active: this.isRuleTriggered(rule.id),
+        edit: () => this.openEditGroupRuleForm(rule), remove: () => this.deleteGroupRule(rule.id),
+      })),
+      ...(this.config?.startupRules ?? []).map(rule => ({
+        id: rule.id, name: rule.name, kind: 'Startup', target: '', trigger: '',
+        action: this.describeAction(rule.action), active: true,
+        edit: () => this.openEditStartupRuleForm(rule), remove: () => this.deleteStartupRule(rule.id),
+      })),
+    ];
+    return html`
+      <div class="compact-actions-list" role="list" aria-label="Actions">
+        ${summaries.length === 0
+          ? html`<p class="group-help">No actions yet. Use Add Action to map an input or choose Startup.</p>`
+          : summaries.map(summary => {
+            const title = summary.name || summary.action;
+            const description = summary.target ? `${title} for ${summary.target}` : title;
+            return html`
+              <article class="action-summary" role="listitem" data-rule-id=${summary.id}>
+                <div class="action-summary-header">
+                  <div class="action-summary-heading">
+                    <span class="status-dot ${summary.active ? 'active' : ''}" aria-hidden="true"></span>
+                    <h3 class="action-title">${title}</h3>
+                  </div>
+                  <div class="rule-actions">
+                    <sp-action-button quiet size="l" label="Edit ${description}" title="Edit ${description}" @click=${summary.edit}>
+                      ${controlIcon(true, 'edit')}
+                    </sp-action-button>
+                    <sp-action-button quiet size="l" label="Delete ${description}" title="Delete ${description}" @click=${summary.remove}>
+                      ${controlIcon(true, 'delete')}
+                    </sp-action-button>
+                  </div>
+                </div>
+                <div class="action-meta">
+                  <span>${summary.kind}</span>
+                  ${summary.target ? html`<span>${summary.target}</span>` : nothing}
+                  ${summary.trigger ? html`<span>${summary.trigger}</span>` : nothing}
+                </div>
+                ${title !== summary.action ? html`<p class="action-description">${summary.action}</p>` : nothing}
+              </article>
+            `;
+          })}
+      </div>
+    `;
+  }
+
   private renderActionsList() {
     return html`
       <div class="panel">
         <div class="section-header">
           <span class="section-title">Actions</span>
-          <sketch-button variant="quiet" size="s" @click=${() => this.openAddActionForm()}>
-            <sketch-icon slot="icon" name="add"></sketch-icon>
+          <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.openAddActionForm()}>
+            ${controlIcon(this.spectrum, 'add')}
             Add Action
-          </sketch-button>
+          </${this.tags.quietButton}>
         </div>
         ${this.renderActionsListContent()}
       </div>
@@ -761,6 +838,38 @@ export class ActionRulesConfigComponent extends LitElement {
 
   private renderGroupsListContent() {
     const groups = this.config?.groups ?? [];
+
+    if (this.spectrum) {
+      return html`
+        <div class="compact-groups-list" role="list" aria-label="Button groups">
+          ${groups.length === 0
+            ? html`<p class="group-help">No groups yet. Use Add Group to collect buttons or keys.</p>`
+            : repeat(groups, group => group.id, group => html`
+              <article class="group-summary" role="listitem" data-group-id=${group.id}>
+                <div class="group-summary-header">
+                  <div class="group-summary-heading">
+                    <h3 class="group-name">${group.name}</h3>
+                    <span class="group-help">${group.buttons.length} ${group.buttons.length === 1 ? 'input' : 'inputs'}</span>
+                  </div>
+                  <div class="rule-actions">
+                    <sp-action-button quiet size="l" label="Edit ${group.name}" title="Edit ${group.name}"
+                      @click=${() => this.openEditGroupForm(group)}>
+                      ${controlIcon(true, 'edit')}
+                    </sp-action-button>
+                    <sp-action-button quiet size="l" label="Delete ${group.name}" title="Delete ${group.name}"
+                      @click=${() => this.deleteGroup(group.id)}>
+                      ${controlIcon(true, 'delete')}
+                    </sp-action-button>
+                  </div>
+                </div>
+                ${group.buttons.length > 0
+                  ? this.renderGroupOrder(group.buttons)
+                  : html`<p class="group-help">No inputs assigned.</p>`}
+              </article>
+            `)}
+        </div>
+      `;
+    }
 
     return html`
       <div class="rules-list">
@@ -772,12 +881,12 @@ export class ActionRulesConfigComponent extends LitElement {
                   <div class="group-header">
                     <span class="group-name">${group.name}</span>
                     <div class="rule-actions">
-                      <sketch-button variant="quiet" size="s" @click=${() => this.openEditGroupForm(group)}>
-                        <sketch-icon slot="icon" name="edit"></sketch-icon>
-                      </sketch-button>
-                      <sketch-button variant="quiet" size="s" @click=${() => this.deleteGroup(group.id)}>
-                        <sketch-icon slot="icon" name="delete"></sketch-icon>
-                      </sketch-button>
+                      <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.openEditGroupForm(group)} aria-label="Edit">
+                        ${controlIcon(this.spectrum, 'edit')}
+                      </${this.tags.quietButton}>
+                      <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${() => this.deleteGroup(group.id)} aria-label="Delete">
+                        ${controlIcon(this.spectrum, 'delete')}
+                      </${this.tags.quietButton}>
                     </div>
                   </div>
                   <div class="group-buttons">
@@ -800,10 +909,10 @@ export class ActionRulesConfigComponent extends LitElement {
       <div class="panel">
         <div class="section-header">
           <span class="section-title">Button Groups</span>
-          <sketch-button variant="quiet" size="s" @click=${this.openAddGroupForm}>
-            <sketch-icon slot="icon" name="add"></sketch-icon>
+          <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${this.openAddGroupForm}>
+            ${controlIcon(this.spectrum, 'add')}
             Add Group
-          </sketch-button>
+          </${this.tags.quietButton}>
         </div>
         ${this.renderGroupsListContent()}
       </div>
@@ -814,7 +923,7 @@ export class ActionRulesConfigComponent extends LitElement {
     const actionDef = this.actions.find((a) => a.value === this.formAction);
     if (!actionDef?.params) return '';
 
-    return actionDef.params.map((param, index) => {
+    const fields = actionDef.params.map((param, index) => {
       const value = this.formParams[index] ?? param.defaultValue;
 
       if (param.type === 'select' && param.options) {
@@ -823,18 +932,16 @@ export class ActionRulesConfigComponent extends LitElement {
           ? this.progressionNames.map((n) => ({ value: n, label: n }))
           : param.options;
 
-        // Use a native <select> rather than sp-picker; the Spectrum picker overlay
-        // can disappear when populated with longer option lists (e.g. scale types).
         return html`
           <div class="form-field">
-            <label class="sketch-label">${param.label}</label>
-            <select
-              class="native-select"
+            <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for=${`param-${index}`}>${param.label}</${this.tags.label}>
+            <${this.tags.picker}
+              class=${this.spectrum ? '' : 'native-select'}
               .value=${live(String(value))}
-              @change=${(e: Event) => this.handleParamChange(index, (e.target as HTMLSelectElement).value)}
-            >
-              ${options.map((opt) => html`<option value="${opt.value}" ?selected=${opt.value === value}>${opt.label}</option>`)}
-            </select>
+              @change=${(e: Event) => this.handleParamChange(index, fieldValue(e))}
+             id=${`param-${index}`} label="${param.label}" aria-label="${param.label}" size=${this.spectrum ? 'l' : undefined}>
+              ${options.map((opt) => html`<${this.tags.option} value="${opt.value}" ?selected=${opt.value === value}>${opt.label}</${this.tags.option}>`)}
+            </${this.tags.picker}>
           </div>
         `;
       }
@@ -842,29 +949,35 @@ export class ActionRulesConfigComponent extends LitElement {
       if (param.type === 'number') {
         return html`
           <div class="form-field">
-            <label class="sketch-label">${param.label}</label>
-            <input type="number" class="sketch-input"
-              .value=${value}
-              min="${param.min}"
-              max="${param.max}"
-              step="${param.step}"
-              @change=${(e: Event) => this.handleParamChange(index, Number((e.target as HTMLInputElement).value))}
-            >
+            <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for=${`param-${index}`}>${param.label}</${this.tags.label}>
+            <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'}
+              .value=${numberValue(this.spectrum, value)}
+              min=${param.min ?? nothing}
+              max=${param.max ?? nothing}
+              step=${param.step ?? nothing}
+              @change=${(e: Event) => this.handleParamChange(index, Number(fieldValue(e)))}
+             id=${`param-${index}`} label="${param.label}" aria-label="${param.label}" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
           </div>
         `;
       }
 
       return html`
         <div class="form-field">
-          <label class="sketch-label">${param.label}</label>
-          <input type="text" class="sketch-input" .value=${value} @change=${(e: Event) => this.handleParamChange(index, (e.target as HTMLInputElement).value)}>
+          <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for=${`param-${index}`}>${param.label}</${this.tags.label}>
+          <${this.tags.text} type="text" class=${this.spectrum ? '' : 'sketch-input'} .value=${value} @change=${(e: Event) => this.handleParamChange(index, fieldValue(e))} id=${`param-${index}`} label="${param.label}" aria-label="${param.label}" size=${this.spectrum ? 'l' : undefined}></${this.tags.text}>
         </div>
       `;
     });
+    return this.spectrum ? html`
+      <fieldset class="action-parameters">
+        <legend>Parameters</legend>
+        <div class="action-parameter-grid">${fields}</div>
+      </fieldset>
+    ` : fields;
   }
 
   private handleTargetTypeChange(e: Event) {
-    const newTargetType = (e.target as HTMLSelectElement).value as ActionTargetType;
+    const newTargetType = fieldValue(e) as ActionTargetType;
     this.formTargetType = newTargetType;
     // Reset action-specific fields when changing target type
     this.formAction = 'none';
@@ -877,135 +990,152 @@ export class ActionRulesConfigComponent extends LitElement {
 
   private renderActionForm() {
     const isEdit = this.formMode === 'edit-action';
-    const availableButtons = this.getAvailableButtons();
+    const availableButtons = this.spectrum && isEdit
+      ? [...new Set([...this.getAvailableButtons(), this.formButton])] : this.getAvailableButtons();
     const groups = this.config?.groups ?? [];
 
     return html`
-      <div class="form-view">
+      <div class="form-view ${this.spectrum ? 'action-form' : ''}">
         ${this.mode === 'all' ? html`
           <div class="form-header">
-            <sketch-button variant="quiet" size="s" @click=${this.closeForm} title="Back">
-              <sketch-icon slot="icon" name="arrow-left"></sketch-icon>
-            </sketch-button>
+            <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${this.closeForm} title="Back" aria-label="Back">
+              ${controlIcon(this.spectrum, 'arrow-left')}
+            </${this.tags.quietButton}>
             <span class="form-title">${this.getFormTitle()}</span>
           </div>
         ` : ''}
         <div class="form-body">
 
-          <!-- Target Type Selector (only show when adding, not editing) -->
-          ${!isEdit ? html`
-            <div class="form-field">
-              <label class="sketch-label">Target Type</label>
-              <select class="native-select" .value=${live(this.formTargetType)} @change=${this.handleTargetTypeChange}>
-                <option value="button" ?selected=${this.formTargetType === 'button'}>Button</option>
-                <option value="group" ?disabled=${groups.length === 0} ?selected=${this.formTargetType === 'group'}>Group${groups.length === 0 ? ' (create a group first)' : ''}</option>
-                <option value="startup" ?selected=${this.formTargetType === 'startup'}>Startup</option>
-              </select>
+          ${!isEdit || this.spectrum ? html`
+            <div class="form-field ${this.formTargetType === 'startup' ? 'action-wide-field' : ''}">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-5">Target Type</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formTargetType)} @change=${this.handleTargetTypeChange} ?disabled=${this.spectrum && isEdit} id="field-5" label="Target Type" aria-label="Target Type" size=${this.spectrum ? 'l' : undefined}>
+                <${this.tags.option} value="button" ?selected=${this.formTargetType === 'button'}>Button</${this.tags.option}>
+                <${this.tags.option} value="group" ?disabled=${groups.length === 0} ?selected=${this.formTargetType === 'group'}>Group${groups.length === 0 ? ' (create a group first)' : ''}</${this.tags.option}>
+                <${this.tags.option} value="startup" ?selected=${this.formTargetType === 'startup'}>Startup</${this.tags.option}>
+              </${this.tags.picker}>
             </div>
           ` : ''}
 
+          ${this.spectrum && this.formTargetType !== 'startup' ? html`
+            <div class="form-field">
+              <sp-field-label for=${this.formTargetType === 'group' ? 'field-13' : 'field-8'}>Trigger</sp-field-label>
+              <sp-picker id=${this.formTargetType === 'group' ? 'field-13' : 'field-8'} label="Trigger" size="l"
+                .value=${live(this.formTargetType === 'group' ? this.formGroupTrigger : this.formTrigger)}
+                @change=${(event: Event) => {
+                  const trigger = fieldValue(event) as TriggerType;
+                  if (this.formTargetType === 'group') this.formGroupTrigger = trigger;
+                  else this.formTrigger = trigger;
+                }}>
+                <sp-menu-item value="release">Release</sp-menu-item>
+                <sp-menu-item value="press">Press</sp-menu-item>
+                <sp-menu-item value="hold">Hold</sp-menu-item>
+              </sp-picker>
+            </div>
+          ` : nothing}
+
           <!-- Button-specific fields -->
           ${this.formTargetType === 'button' ? html`
-            <div class="form-field">
-              <label class="sketch-label">Button</label>
-              <select class="native-select" .value=${live(this.formButton)} @change=${(e: Event) => (this.formButton = (e.target as HTMLSelectElement).value as ButtonId)}>
-                ${availableButtons.map((btn) => html`<option value="${btn}" ?selected=${btn === this.formButton}>${this.formatButtonLabel(btn)}</option>`)}
-              </select>
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-6">Button</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formButton)} @change=${(e: Event) => (this.formButton = fieldValue(e) as ButtonId)} id="field-6" label="Button" aria-label="Button" size=${this.spectrum ? 'l' : undefined}>
+                ${availableButtons.map((btn) => html`<${this.tags.option} value="${btn}" ?selected=${btn === this.formButton}>${this.formatButtonLabel(btn)}</${this.tags.option}>`)}
+              </${this.tags.picker}>
             </div>
 
-            <div class="form-field">
-              <label class="sketch-label">Action</label>
-              <select class="native-select" .value=${live(this.formAction)} @change=${this.handleActionChange}>
-                ${this.actions.map((action) => html`<option value="${action.value}" ?selected=${action.value === this.formAction}>${action.label}</option>`)}
-              </select>
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-7">Action</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formAction)} @change=${this.handleActionChange} id="field-7" label="Action" aria-label="Action" size=${this.spectrum ? 'l' : undefined}>
+                ${this.actions.map((action) => html`<${this.tags.option} value="${action.value}" ?selected=${action.value === this.formAction}>${action.label}</${this.tags.option}>`)}
+              </${this.tags.picker}>
             </div>
 
             ${this.renderParamFields()}
 
-            <div class="form-field">
-              <label class="sketch-label">Trigger</label>
-              <select class="native-select" .value=${live(this.formTrigger)} @change=${(e: Event) => (this.formTrigger = (e.target as HTMLSelectElement).value as TriggerType)}>
-                <option value="release" ?selected=${this.formTrigger === 'release'}>On Release (default)</option>
-                <option value="press" ?selected=${this.formTrigger === 'press'}>On Press</option>
-                <option value="hold" ?selected=${this.formTrigger === 'hold'}>While Held</option>
-              </select>
-            </div>
+            ${!this.spectrum ? html`<div class="form-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-8">Trigger</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formTrigger)} @change=${(e: Event) => (this.formTrigger = fieldValue(e) as TriggerType)} id="field-8" label="Trigger" aria-label="Trigger" size=${this.spectrum ? 'xl' : undefined}>
+                <${this.tags.option} value="release" ?selected=${this.formTrigger === 'release'}>On Release (default)</${this.tags.option}>
+                <${this.tags.option} value="press" ?selected=${this.formTrigger === 'press'}>On Press</${this.tags.option}>
+                <${this.tags.option} value="hold" ?selected=${this.formTrigger === 'hold'}>While Held</${this.tags.option}>
+              </${this.tags.picker}>
+            </div>` : nothing}
           ` : ''}
 
           <!-- Group-specific fields -->
           ${this.formTargetType === 'group' ? html`
-            <div class="form-field">
-              <label class="sketch-label">Group</label>
-              <select class="native-select" .value=${live(this.formGroupId)} @change=${(e: Event) => (this.formGroupId = (e.target as HTMLSelectElement).value)}>
-                ${groups.map((group) => html`<option value="${group.id}" ?selected=${group.id === this.formGroupId}>${group.name}</option>`)}
-              </select>
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-9">Group</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formGroupId)} @change=${(e: Event) => (this.formGroupId = fieldValue(e))} id="field-9" label="Group" aria-label="Group" size=${this.spectrum ? 'l' : undefined}>
+                ${groups.map((group) => html`<${this.tags.option} value="${group.id}" ?selected=${group.id === this.formGroupId}>${group.name}</${this.tags.option}>`)}
+              </${this.tags.picker}>
             </div>
 
-            <div class="form-field">
-              <label class="sketch-label">Action Type</label>
-              <select class="native-select" .value=${live(this.formGroupActionType)} @change=${(e: Event) => (this.formGroupActionType = (e.target as HTMLSelectElement).value as GroupActionType)}>
-                <option value="chord-progression" ?selected=${this.formGroupActionType === 'chord-progression'}>Chord Progression</option>
-                <option value="chord-mode" ?selected=${this.formGroupActionType === 'chord-mode'}>Chord Mode</option>
-              </select>
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-10">Action Type</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formGroupActionType)} @change=${(e: Event) => (this.formGroupActionType = fieldValue(e) as GroupActionType)} id="field-10" label="Action Type" aria-label="Action Type" size=${this.spectrum ? 'l' : undefined}>
+                <${this.tags.option} value="chord-progression" ?selected=${this.formGroupActionType === 'chord-progression'}>Chord Progression</${this.tags.option}>
+                <${this.tags.option} value="chord-mode" ?selected=${this.formGroupActionType === 'chord-mode'}>Chord Mode</${this.tags.option}>
+              </${this.tags.picker}>
             </div>
 
             ${this.formGroupActionType === 'chord-progression' ? html`
-            <div class="form-field">
-              <label class="sketch-label">Chord Progression</label>
-              <select
-                class="native-select"
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-11">Chord Progression</${this.tags.label}>
+              <${this.tags.picker}
+                class=${this.spectrum ? '' : 'native-select'}
                 .value=${live(this.formGroupProgression)}
-                @change=${(e: Event) => { this.formGroupProgression = (e.target as HTMLSelectElement).value; }}
-              >
-                ${this.progressionNames.map((name) => html`<option value="${name}" ?selected=${name === this.formGroupProgression}>${name}</option>`)}
-              </select>
+                @change=${(e: Event) => { this.formGroupProgression = fieldValue(e); }}
+               id="field-11" label="Chord Progression" aria-label="Chord Progression" size=${this.spectrum ? 'l' : undefined}>
+                ${this.progressionNames.map((name) => html`<${this.tags.option} value="${name}" ?selected=${name === this.formGroupProgression}>${name}</${this.tags.option}>`)}
+              </${this.tags.picker}>
             </div>
-            <div class="form-field">
-              <label class="sketch-label">Octave (optional override)</label>
-              <input
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-12">Octave (optional override)</${this.tags.label}>
+              <${this.tags.number}
                 type="number"
-                class="sketch-input"
-                .value=${this.formGroupOctave === null ? '' : String(this.formGroupOctave)}
+                class=${this.spectrum ? '' : 'sketch-input'}
+                .value=${numberValue(this.spectrum, this.formGroupOctave === null ? '' : String(this.formGroupOctave))}
                 placeholder="Use pitch state default"
                 min="0" max="8" step="1"
                 @change=${(e: Event) => {
-                  const v = (e.target as HTMLInputElement).value;
+                  const v = fieldValue(e);
                   this.formGroupOctave = v === '' ? null : Number(v);
-                }}>
+                }} id="field-12" label="Octave (optional override)" aria-label="Octave (optional override)" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
             </div>
             ` : ''}
 
-            <div class="form-field">
-              <label class="sketch-label">Trigger</label>
-              <select class="native-select" .value=${live(this.formGroupTrigger)} @change=${(e: Event) => (this.formGroupTrigger = (e.target as HTMLSelectElement).value as TriggerType)}>
-                <option value="release" ?selected=${this.formGroupTrigger === 'release'}>On Release (default)</option>
-                <option value="press" ?selected=${this.formGroupTrigger === 'press'}>On Press</option>
-                <option value="hold" ?selected=${this.formGroupTrigger === 'hold'}>While Held</option>
-              </select>
-            </div>
+            ${!this.spectrum ? html`<div class="form-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-13">Trigger</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formGroupTrigger)} @change=${(e: Event) => (this.formGroupTrigger = fieldValue(e) as TriggerType)} id="field-13" label="Trigger" aria-label="Trigger" size=${this.spectrum ? 'xl' : undefined}>
+                <${this.tags.option} value="release" ?selected=${this.formGroupTrigger === 'release'}>On Release (default)</${this.tags.option}>
+                <${this.tags.option} value="press" ?selected=${this.formGroupTrigger === 'press'}>On Press</${this.tags.option}>
+                <${this.tags.option} value="hold" ?selected=${this.formGroupTrigger === 'hold'}>While Held</${this.tags.option}>
+              </${this.tags.picker}>
+            </div>` : nothing}
           ` : ''}
 
           <!-- Startup-specific fields -->
           ${this.formTargetType === 'startup' ? html`
-            <div class="form-field">
-              <label class="sketch-label">Action</label>
-              <select class="native-select" .value=${live(this.formAction)} @change=${this.handleActionChange}>
-                ${this.actions.map((action) => html`<option value="${action.value}" ?selected=${action.value === this.formAction}>${action.label}</option>`)}
-              </select>
+            <div class="form-field action-wide-field">
+              <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-14">Action</${this.tags.label}>
+              <${this.tags.picker} class=${this.spectrum ? '' : 'native-select'} .value=${live(this.formAction)} @change=${this.handleActionChange} id="field-14" label="Action" aria-label="Action" size=${this.spectrum ? 'l' : undefined}>
+                ${this.actions.map((action) => html`<${this.tags.option} value="${action.value}" ?selected=${action.value === this.formAction}>${action.label}</${this.tags.option}>`)}
+              </${this.tags.picker}>
             </div>
 
             ${this.renderParamFields()}
           ` : ''}
 
           <!-- Common name field -->
-          <div class="form-field">
-            <label class="sketch-label">Name (optional)</label>
-            <input type="text" class="sketch-input" placeholder="e.g., My Action" .value=${this.formName} @input=${(e: Event) => (this.formName = (e.target as HTMLInputElement).value)}>
+          <div class="form-field action-wide-field">
+            <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-15">Name (optional)</${this.tags.label}>
+            <${this.tags.text} type="text" class=${this.spectrum ? '' : 'sketch-input'} placeholder="e.g., My Action" .value=${this.formName} @input=${(e: Event) => (this.formName = fieldValue(e))} id="field-15" label="Name (optional)" aria-label="Name (optional)" size=${this.spectrum ? 'l' : undefined}></${this.tags.text}>
           </div>
 
           <div class="form-actions">
-            <sketch-button variant="secondary" @click=${this.closeForm}>Cancel</sketch-button>
-            <sketch-button variant="accent" @click=${this.saveRule}>Save</sketch-button>
+            <${this.tags.button} variant="secondary" @click=${this.closeForm} size=${this.spectrum ? 'l' : undefined}>Cancel</${this.tags.button}>
+            <${this.tags.button} variant="accent" @click=${this.saveRule} size=${this.spectrum ? 'l' : undefined}>Save</${this.tags.button}>
           </div>
         </div>
       </div>
@@ -1013,31 +1143,38 @@ export class ActionRulesConfigComponent extends LitElement {
   }
 
   private renderGroupForm() {
+    if (this.spectrum) return this.renderSpectrumGroupForm();
     const availableButtons = this.getAvailableButtons();
 
     return html`
       <div class="form-view">
         ${this.mode === 'all' ? html`
           <div class="form-header">
-            <sketch-button variant="quiet" size="s" @click=${this.closeForm} title="Back">
-              <sketch-icon slot="icon" name="arrow-left"></sketch-icon>
-            </sketch-button>
+            <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${this.closeForm} title="Back" aria-label="Back">
+              ${controlIcon(this.spectrum, 'arrow-left')}
+            </${this.tags.quietButton}>
             <span class="form-title">${this.getFormTitle()}</span>
           </div>
         ` : ''}
         <div class="form-body">
 
           <div class="form-field">
-            <label class="sketch-label">Group Name</label>
-            <input type="text" class="sketch-input" placeholder="e.g., Main Chords" .value=${this.formGroupName} @input=${(e: Event) => (this.formGroupName = (e.target as HTMLInputElement).value)}>
+            <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'} for="field-16">Group Name</${this.tags.label}>
+            <${this.tags.text} type="text" class=${this.spectrum ? '' : 'sketch-input'} placeholder="e.g., Main Chords" .value=${this.formGroupName} @input=${(e: Event) => (this.formGroupName = fieldValue(e))} id="field-16" label="Group Name" aria-label="Group Name" size=${this.spectrum ? 'xl' : undefined}></${this.tags.text}>
           </div>
 
           <div class="form-field">
-            <label class="sketch-label">Buttons (click to toggle)</label>
+            <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'}>Buttons (click to toggle)</${this.tags.label}>
             <div class="group-buttons">
               ${availableButtons.map((btn) => {
                 const isSelected = this.formGroupButtons.includes(btn);
-                return html`
+                return this.spectrum ? html`
+                  <sp-action-button class="button-chip" size="xl"
+                    ?selected=${isSelected} @change=${(event: Event) => event.preventDefault()}
+                    @click=${() => this.toggleGroupButton(btn)}>
+                    ${this.formatButtonLabel(btn)}
+                  </sp-action-button>
+                ` : html`
                   <span class="button-chip ${isSelected ? 'selected' : ''}" @click=${() => this.toggleGroupButton(btn)} style="cursor: pointer">
                     ${this.formatButtonLabel(btn)}
                   </span>
@@ -1047,8 +1184,63 @@ export class ActionRulesConfigComponent extends LitElement {
           </div>
 
           <div class="form-actions">
-            <sketch-button variant="secondary" @click=${this.closeForm}>Cancel</sketch-button>
-            <sketch-button variant="accent" @click=${this.saveGroup}>Save</sketch-button>
+            <${this.tags.button} variant="secondary" @click=${this.closeForm} size=${this.spectrum ? 'xl' : undefined}>Cancel</${this.tags.button}>
+            <${this.tags.button} variant="accent" @click=${this.saveGroup} size=${this.spectrum ? 'xl' : undefined}>Save</${this.tags.button}>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGroupOrder(buttons: ButtonId[]) {
+    return html`
+      <ol class="group-order" aria-label="Input order">
+        ${buttons.map((button, index) => html`
+          <li class="group-member ${this.pressedButtons.has(button) ? 'pressed' : ''}">
+            <span class="group-position" aria-hidden="true">${index + 1}</span>
+            <span class="group-member-label">${this.formatButtonLabel(button)}</span>
+          </li>
+        `)}
+      </ol>
+    `;
+  }
+
+  private renderSpectrumGroupForm() {
+    const availableButtons = [...new Set([...this.getAvailableButtons(), ...this.formGroupButtons])];
+    return html`
+      <div class="form-view group-form">
+        ${this.mode === 'all' ? html`
+          <div class="form-header">
+            <sp-action-button quiet size="l" label="Back" @click=${this.closeForm}>
+              ${controlIcon(true, 'arrow-left')}
+            </sp-action-button>
+            <span class="form-title">${this.getFormTitle()}</span>
+          </div>
+        ` : nothing}
+        <div class="form-body">
+          <div class="form-field">
+            <sp-field-label for="group-name">Group Name</sp-field-label>
+            <sp-textfield id="group-name" size="l" placeholder="e.g., Main Chords" .value=${this.formGroupName}
+              @input=${(event: Event) => { this.formGroupName = fieldValue(event); }}></sp-textfield>
+          </div>
+          <fieldset class="group-input-fieldset" aria-describedby="group-input-help">
+            <legend>Inputs <span class="group-help">(${this.formGroupButtons.length} selected)</span></legend>
+            <p class="group-help" id="group-input-help">Select buttons or keys in progression order.</p>
+            ${this.formGroupButtons.length > 0 ? this.renderGroupOrder(this.formGroupButtons) : nothing}
+            <div class="group-buttons group-input-options">
+              ${availableButtons.map(button => html`
+                <sp-checkbox class="button-chip" size="l" .checked=${this.formGroupButtons.includes(button)}
+                  @change=${() => this.toggleGroupButton(button)}>
+                  ${this.formatButtonLabel(button)}
+                </sp-checkbox>
+              `)}
+            </div>
+            ${availableButtons.length === 0
+              ? html`<p class="group-help">No inputs available. Capture them in Device Buttons.</p>` : nothing}
+          </fieldset>
+          <div class="form-actions">
+            <sp-button variant="secondary" size="l" @click=${this.closeForm}>Cancel</sp-button>
+            <sp-button variant="accent" size="l" @click=${this.saveGroup}>Save</sp-button>
           </div>
         </div>
       </div>

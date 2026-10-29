@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sketchatone"
-version = "0.3.0"
+version = "0.3.2"
 description = "Sketchatone - Python implementation"
 requires-python = ">=3.8"
 license = {text = "CC-BY-NC-SA-4.0"}
@@ -46,6 +46,10 @@ jack = [
 ui = [
     "kivy>=2.3.0",
 ]
+oled = [
+    "luma.oled>=3.13.0",
+    "Pillow>=9.2.0",
+]
 hotreload = [
     "kaki>=0.1.9",
     "watchdog>=2.0.0",
@@ -67,6 +71,7 @@ Issues = "https://github.com/bengfarrell/sketchatone/issues"
 
 [project.scripts]
 sketchatone-ui = "sketchatone.cli.ui:main"
+sketchatone-oled = "sketchatone.cli.oled:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

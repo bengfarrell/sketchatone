@@ -1,10 +1,25 @@
-"""Atomic JSON configuration writes."""
+"""Shared service configuration reads and atomic JSON writes."""
 
 import json
 import os
 import stat
 import tempfile
 from typing import Any
+
+
+def service_websocket_url(path: str) -> str:
+    """Resolve the packaged backend's local endpoint for display clients."""
+    from sketchatone.models.midi_strummer_config import MidiStrummerConfig
+
+    try:
+        config = MidiStrummerConfig.from_json_file(path)
+    except FileNotFoundError:
+        port = 8081
+    else:
+        port = config.ws_port if config.ws_port is not None else 8081
+    if isinstance(port, bool) or not str(port).isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError(f"Invalid WebSocket port in Sketchatone service config {path}: {port!r}")
+    return f"ws://127.0.0.1:{port}"
 
 
 def write_config_file(path: str, data: Any) -> None:

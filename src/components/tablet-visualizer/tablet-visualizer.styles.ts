@@ -71,6 +71,94 @@ export const styles = css`
         stroke-width: 1;
     }
 
+    :host([spectrum]) {
+        --svg-positive-900: var(--spectrum-accent-content-color-default);
+        --svg-positive-1000: var(--spectrum-accent-content-color-default);
+    }
+
+    :host([spectrum]) :is(.tablet-svg, .tilt-svg) {
+        max-height: 240px;
+    }
+
+    :host([spectrum]) svg :is(rect, line, circle, path, ellipse) {
+        vector-effect: non-scaling-stroke;
+        stroke-width: 1;
+    }
+
+    :host([spectrum]) .tablet-body {
+        fill: var(--spectrum-background-layer-2-color);
+        stroke: var(--spectrum-gray-300);
+    }
+
+    :host([spectrum]) .tablet-surface {
+        fill: var(--spectrum-background-layer-1-color);
+        stroke: var(--spectrum-gray-400);
+    }
+
+    :host([spectrum]) .string-line {
+        stroke: var(--spectrum-gray-500);
+        opacity: 1;
+    }
+
+    :host([spectrum]) .string-line.plucked {
+        stroke: var(--spectrum-positive-color-900);
+        stroke-width: 1.75;
+    }
+
+    :host([spectrum]) .string-label {
+        fill: var(--spectrum-neutral-subdued-content-color-default);
+        font-family: var(--spectrum-code-font-family-stack);
+        font-size: 12px;
+        font-weight: 400;
+    }
+
+    :host([spectrum]) .string-label.plucked {
+        fill: var(--spectrum-positive-color-900);
+        font-weight: 600;
+    }
+
+    :host([spectrum]) .position-indicator {
+        fill: var(--spectrum-background-layer-2-color);
+        stroke: var(--spectrum-accent-content-color-default);
+        stroke-width: 1.5;
+        opacity: 1;
+    }
+
+    :host([spectrum]) .position-indicator.contact {
+        fill: var(--spectrum-accent-content-color-default);
+    }
+
+    :host([spectrum]) .tilt-axis {
+        stroke: var(--spectrum-gray-300);
+        stroke-dasharray: 2 4;
+    }
+
+    :host([spectrum]) .pressure-ring {
+        stroke: var(--spectrum-gray-400);
+        opacity: 1;
+    }
+
+    :host([spectrum]) .pressure-ring.active {
+        stroke: var(--spectrum-accent-content-color-default);
+        stroke-width: 1.25;
+        opacity: 0.7;
+    }
+
+    :host([spectrum]) .tilt-origin {
+        fill: var(--spectrum-gray-500);
+    }
+
+    :host([spectrum]) .tilt-vector {
+        stroke: var(--spectrum-accent-content-color-default);
+        stroke-width: 1.75;
+    }
+
+    :host([spectrum]) .tilt-tip {
+        fill: var(--spectrum-background-layer-2-color);
+        stroke: var(--spectrum-accent-content-color-default);
+        stroke-width: 1.5;
+    }
+
     .button-rect {
         cursor: pointer;
         transition: all 0.15s ease;

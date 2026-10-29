@@ -6,12 +6,16 @@
 
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { fieldChecked, spectrumFormStyles } from '../../design-system/spectrum-controls.js';
 import type { MidiDevicePort } from '../../types/tablet-events.js';
 import type { MidiPassthroughConnection } from '../../models/midi-strummer-config.js';
 
 @customElement('midi-devices-config')
 export class MidiDevicesConfig extends LitElement {
-  static styles = css`
+  @property({ type: Boolean, reflect: true })
+  spectrum = false;
+
+  static styles = [css`
     :host {
       display: block;
       font-family: var(--sketch-font-sans, system-ui, -apple-system, sans-serif);
@@ -236,7 +240,7 @@ export class MidiDevicesConfig extends LitElement {
       color: var(--sketch-color-green-700);
       border: 1px solid var(--sketch-color-green-300);
     }
-  `;
+  `, spectrumFormStyles];
 
   @property({ type: Array })
   inputPorts: MidiDevicePort[] = [];
@@ -263,11 +267,11 @@ export class MidiDevicesConfig extends LitElement {
 
   private handleInputToggle(portId: string | number, event: Event): void {
     event.stopPropagation();
-    const checkbox = event.target as HTMLInputElement;
+    const checked = fieldChecked(event);
 
     // Build array of selected ports
     let newInputPorts: (string | number)[];
-    if (checkbox.checked) {
+    if (checked) {
       // Add this port to the selected list
       newInputPorts = [...this.currentInputPorts, portId];
     } else {
@@ -287,10 +291,10 @@ export class MidiDevicesConfig extends LitElement {
 
   private handleOutputToggle(portId: string | number, event: Event): void {
     event.stopPropagation();
-    const checkbox = event.target as HTMLInputElement;
+    const checked = fieldChecked(event);
 
     // If turning on, apply this port. If turning off, apply null (port 0)
-    const newOutputPort = checkbox.checked ? portId : null;
+    const newOutputPort = checked ? portId : null;
 
     this.dispatchEvent(new CustomEvent('apply-devices', {
       bubbles: true,
@@ -304,10 +308,10 @@ export class MidiDevicesConfig extends LitElement {
 
   private handlePassthroughToggle(inputPortId: string | number, event: Event): void {
     event.stopPropagation();
-    const checkbox = event.target as HTMLInputElement;
+    const checked = fieldChecked(event);
 
     let newPassthroughConnections: MidiPassthroughConnection[];
-    if (checkbox.checked) {
+    if (checked) {
       // Add passthrough connection for this input port
       // Since we're doing "all or nothing", we forward to the current output port
       if (this.currentOutputPort !== null) {
@@ -317,7 +321,7 @@ export class MidiDevicesConfig extends LitElement {
         ];
       } else {
         // No output port selected, can't enable passthrough
-        checkbox.checked = false;
+        this.requestUpdate();
         return;
       }
     } else {
@@ -354,7 +358,11 @@ export class MidiDevicesConfig extends LitElement {
 
     return html`
       <div class="devices-container">
-        ${hasLoopback ? html`
+        ${hasLoopback ? this.spectrum ? html`
+          <sp-help-text variant="negative" icon role="alert">
+            Warning: Sketchatone's MIDI output is also being used as input, which can cause a feedback loop.
+          </sp-help-text>
+        ` : html`
           <div class="loopback-banner" role="alert">
             <strong>Warning:</strong>
             Sketchatone's MIDI output is also being used as input which can cause a
@@ -365,9 +373,13 @@ export class MidiDevicesConfig extends LitElement {
         <div class="device-section">
           <div class="section-header">
             <span class="section-title">MIDI Input Devices</span>
-            <button class="refresh-icon-button" @click=${this.handleRefresh} title="Refresh devices">
+            ${this.spectrum ? html`
+              <sp-action-button quiet size="xl" label="Refresh devices" @click=${this.handleRefresh}>
+                <sp-icon-refresh slot="icon" aria-hidden="true"></sp-icon-refresh>
+              </sp-action-button>
+            ` : html`<button class="refresh-icon-button" @click=${this.handleRefresh} title="Refresh devices">
               ${refreshIcon}
-            </button>
+            </button>`}
           </div>
           <div class="device-list">
             ${this.inputPorts.length === 0 ? html`
@@ -383,28 +395,36 @@ export class MidiDevicesConfig extends LitElement {
               if (isLoopback) cls.push('loopback');
               return html`
                 <div class="${cls.join(' ')}">
-                  <label class="device-toggle" @click=${(e: Event) => e.stopPropagation()}>
+                  ${this.spectrum ? html`
+                    <sp-switch size="xl" id=${`midi-input-${port.id}`} .checked=${isConnected}
+                      @change=${(event: Event) => this.handleInputToggle(port.id, event)}></sp-switch>
+                  ` : html`<label class="device-toggle" @click=${(e: Event) => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       .checked=${isConnected}
                       @change=${(e: Event) => this.handleInputToggle(port.id, e)}
                     />
                     <span class="toggle-slider"></span>
-                  </label>
+                  </label>`}
                   <div class="device-info">
-                    <span class="device-name">${port.name}</span>
+                    ${this.spectrum ? html`<sp-field-label for=${`midi-input-${port.id}`}>Input ${port.name}</sp-field-label>`
+                      : html`<span class="device-name">${port.name}</span>`}
                     <span class="device-index">Index: ${port.id}</span>
                     ${isConnected && this.currentOutputPort !== null ? html`
                       <div class="passthrough-toggle-container">
-                        <label class="device-toggle" @click=${(e: Event) => e.stopPropagation()}>
+                        ${this.spectrum ? html`
+                          <sp-switch size="xl" id=${`midi-passthrough-${port.id}`} .checked=${hasPassthrough}
+                            @change=${(event: Event) => this.handlePassthroughToggle(port.id, event)}></sp-switch>
+                        ` : html`<label class="device-toggle" @click=${(e: Event) => e.stopPropagation()}>
                           <input
                             type="checkbox"
                             .checked=${hasPassthrough}
                             @change=${(e: Event) => this.handlePassthroughToggle(port.id, e)}
                           />
                           <span class="toggle-slider"></span>
-                        </label>
-                        <span class="passthrough-label">Passthrough</span>
+                        </label>`}
+                        ${this.spectrum ? html`<sp-field-label for=${`midi-passthrough-${port.id}`}>Passthrough from ${port.name}</sp-field-label>`
+                          : html`<span class="passthrough-label">Passthrough</span>`}
                       </div>
                     ` : ''}
                   </div>
@@ -418,9 +438,13 @@ export class MidiDevicesConfig extends LitElement {
         <div class="device-section">
           <div class="section-header">
             <span class="section-title">MIDI Output Devices</span>
-            <button class="refresh-icon-button" @click=${this.handleRefresh} title="Refresh devices">
+            ${this.spectrum ? html`
+              <sp-action-button quiet size="xl" label="Refresh devices" @click=${this.handleRefresh}>
+                <sp-icon-refresh slot="icon" aria-hidden="true"></sp-icon-refresh>
+              </sp-action-button>
+            ` : html`<button class="refresh-icon-button" @click=${this.handleRefresh} title="Refresh devices">
               ${refreshIcon}
-            </button>
+            </button>`}
           </div>
           <div class="device-list">
             ${this.outputPorts.length === 0 ? html`
@@ -448,16 +472,20 @@ export class MidiDevicesConfig extends LitElement {
               if (outputLoopback) oCls.push('loopback');
               return html`
                 <div class="${oCls.join(' ')}">
-                  <label class="device-toggle" @click=${(e: Event) => e.stopPropagation()}>
+                  ${this.spectrum ? html`
+                    <sp-switch size="xl" id=${`midi-output-${port.id}`} .checked=${isConnected}
+                      @change=${(event: Event) => this.handleOutputToggle(port.id, event)}></sp-switch>
+                  ` : html`<label class="device-toggle" @click=${(e: Event) => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       .checked=${isConnected}
                       @change=${(e: Event) => this.handleOutputToggle(port.id, e)}
                     />
                     <span class="toggle-slider"></span>
-                  </label>
+                  </label>`}
                   <div class="device-info">
-                    <span class="device-name">${port.name}</span>
+                    ${this.spectrum ? html`<sp-field-label for=${`midi-output-${port.id}`}>Output ${port.name}</sp-field-label>`
+                      : html`<span class="device-name">${port.name}</span>`}
                     <span class="device-index">Index: ${port.id}</span>
                   </div>
                 </div>

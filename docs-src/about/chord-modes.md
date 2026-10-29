@@ -80,6 +80,11 @@ With `harmonicContext.startingRoot: "C"` and `startingMode: "major"`, button 5 (
 
 Chord-mode entries must use this explicit numeric schema; Roman-numeral strings are not parsed as chord degrees. Use `display` to show functional labels such as `V/V7` without coupling them to chord calculation.
 
+`public/configs/default.json` uses this schema for all five modes. The minor
+layout explicitly lowers degrees 3, 6, and 7 with `alteration: -1`, since numeric
+degrees always reference the major scale. Secondary dominants labeled `V/V`
+use degree 2, major quality, and extension `7`.
+
 For half-diminished seventh chords, use `quality: "half-diminished"` with `extension: "m7b5"`. Degree 7 in C produces Bm7b5 (B, D, F, A), distinct from the fully diminished Bdim7 (B, D, F, Ab).
 
 ## 3×3 Keypad Layout

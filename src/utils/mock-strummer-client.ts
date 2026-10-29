@@ -17,7 +17,15 @@ import type {
   ServerConfigData,
   StrumEventData,
 } from '../types/tablet-events.js';
+import type {
+  NetworkSettingsData,
+  NetworkSettingsResult,
+  NetworkStatusData,
+  PublicNetworkConfig,
+  SubmittedNetworkConfig,
+} from '../types/network-settings.js';
 import { configFingerprint, configValidationTemplate, validateCompleteConfig } from './config-validation.js';
+import type { ChordModeMap } from '../models/chord-mode.js';
 
 const MOCK_NOTES = [
   { notation: 'E', octave: 2, midiNote: 40 },
@@ -29,9 +37,47 @@ const MOCK_NOTES = [
 ];
 
 function buildMockConfig(): ServerConfigData {
+  const chordModes: ChordModeMap = {
+    major: [
+      { degree: 3, alteration: 0, quality: 'minor', extension: 'none', display: 'iii' },
+      { degree: 6, alteration: 0, quality: 'minor', extension: 'none', display: 'vi' },
+      { degree: 2, alteration: 0, quality: 'minor', extension: 'none', display: 'ii' },
+      { degree: 4, alteration: 0, quality: 'major', extension: 'none', display: 'IV' },
+      { degree: 1, alteration: 0, quality: 'major', extension: 'none', display: 'I' },
+      { degree: 5, alteration: 0, quality: 'major', extension: 'none', display: 'V' },
+      { degree: 2, alteration: 0, quality: 'minor', extension: '7', display: 'ii7' },
+      { degree: 5, alteration: 0, quality: 'major', extension: '7', display: 'V7' },
+      { degree: 7, alteration: 0, quality: 'diminished', extension: 'none', display: 'vii dim' },
+    ],
+    minor: [
+      { degree: 3, alteration: -1, quality: 'major', extension: 'none', display: 'bIII' },
+      { degree: 6, alteration: -1, quality: 'major', extension: 'none', display: 'bVI' },
+      { degree: 2, alteration: 0, quality: 'diminished', extension: 'none', display: 'ii dim' },
+      { degree: 4, alteration: 0, quality: 'minor', extension: 'none', display: 'iv' },
+      { degree: 1, alteration: 0, quality: 'minor', extension: 'none', display: 'i' },
+      { degree: 5, alteration: 0, quality: 'minor', extension: 'none', display: 'v' },
+      { degree: 7, alteration: -1, quality: 'major', extension: 'none', display: 'bVII' },
+      { degree: 5, alteration: 0, quality: 'major', extension: '7', display: 'V7' },
+      { degree: 2, alteration: 0, quality: 'half-diminished', extension: 'm7b5', display: 'ii m7b5' },
+    ],
+    jazz: [
+      { degree: 3, alteration: 0, quality: 'minor', extension: '7', display: 'iii7' },
+      { degree: 6, alteration: 0, quality: 'minor', extension: '7', display: 'vi7' },
+      { degree: 2, alteration: 0, quality: 'minor', extension: '7', display: 'ii7' },
+      { degree: 4, alteration: 0, quality: 'major', extension: 'maj7', display: 'IVmaj7' },
+      { degree: 1, alteration: 0, quality: 'major', extension: 'maj7', display: 'Imaj7' },
+      { degree: 5, alteration: 0, quality: 'major', extension: '9', display: 'V9' },
+      { degree: 2, alteration: 0, quality: 'minor', extension: '9', display: 'ii9' },
+      { degree: 5, alteration: 0, quality: 'major', extension: '7', display: 'V7' },
+      { degree: 7, alteration: 0, quality: 'half-diminished', extension: 'm7b5', display: 'vii m7b5' },
+    ],
+  };
   const config: Record<string, unknown> = {
     strummer: {
       mode: 'strum',
+      pitch: { startingOffset: 0, startingOctave: 4 },
+      harmonicContext: { startingRoot: 'C', startingMode: 'major' },
+      chordModes,
       noteDuration: { min: 0.15, max: 1.5, multiplier: 1, curve: 1, spread: 'inverse', control: 'tiltXY', default: 1 },
       pitchBend: { min: -1, max: 1, multiplier: 1, curve: 4, spread: 'central', control: 'yaxis', default: 0 },
       noteVelocity: { min: 0, max: 127, multiplier: 1, curve: 4, spread: 'direct', control: 'pressure', default: 64 },
@@ -50,9 +96,16 @@ function buildMockConfig(): ServerConfigData {
           { id: 'mock-primary', name: 'Toggle Transpose', button: 'button:primary', action: 'toggle-transpose', trigger: 'press' },
           { id: 'mock-secondary', name: 'Toggle Repeater', button: 'button:secondary', action: 'toggle-repeater', trigger: 'press' },
         ],
-        groups: [{ id: 'chord-buttons', name: 'Chord Buttons', buttons: ['button:1','button:2','button:3','button:4'] }],
-        groupRules: [{ id: 'mock-progression', name: 'A Minor Pop', groupId: 'chord-buttons', trigger: 'press',
-          action: { type: 'chord-progression', progression: 'a-minor-pop', octave: 4 } }],
+        groups: [
+          { id: 'chord-buttons', name: 'Chord Buttons', buttons: ['button:1','button:2','button:3','button:4'] },
+          { id: 'chord-mode-buttons', name: 'Chord Mode Keypad', buttons: ['key:7','key:8','key:9','key:4','key:5','key:6','key:1','key:2','key:3'] },
+        ],
+        groupRules: [
+          { id: 'mock-chord-mode', name: 'Harmonic Chords', groupId: 'chord-mode-buttons', trigger: 'press',
+            action: { type: 'chord-mode' } },
+          { id: 'mock-progression', name: 'Chord Progression', groupId: 'chord-buttons', trigger: 'press',
+            action: { type: 'chord-progression', progression: 'a-minor-pop', octave: 4 } },
+        ],
         startupRules: [],
       },
       chordProgressions: {
@@ -76,7 +129,58 @@ function buildMockConfig(): ServerConfigData {
   };
 }
 
+interface MockStoredNetworkConfig {
+  enabled: boolean;
+  wifi: {
+    enabled: boolean;
+    interface: string;
+    connectionTimeout: number;
+    reconnectGrace: number;
+    networks: Array<{ id: string; ssid: string; hidden: boolean; password: string | null }>;
+    hotspot: { ssid: string; password: string | null; address: string };
+  };
+  usb: { enabled: boolean };
+}
+
+function buildMockNetworkConfig(): MockStoredNetworkConfig {
+  return {
+    enabled: false,
+    wifi: {
+      enabled: true,
+      interface: 'wlan0',
+      connectionTimeout: 15,
+      reconnectGrace: 10,
+      networks: [],
+      hotspot: { ssid: 'Sketchatone', password: null, address: '192.168.50.1/24' },
+    },
+    usb: { enabled: false },
+  };
+}
+
+function publicMockNetworkConfig(config: MockStoredNetworkConfig): PublicNetworkConfig {
+  return {
+    enabled: config.enabled,
+    wifi: {
+      enabled: config.wifi.enabled,
+      interface: config.wifi.interface,
+      connectionTimeout: config.wifi.connectionTimeout,
+      reconnectGrace: config.wifi.reconnectGrace,
+      networks: config.wifi.networks.map(({ id, ssid, hidden, password }) => ({
+        id, ssid, hidden, passwordSet: Boolean(password),
+      })),
+      hotspot: {
+        ssid: config.wifi.hotspot.ssid,
+        address: config.wifi.hotspot.address,
+        passwordSet: Boolean(config.wifi.hotspot.password),
+      },
+    },
+    usb: { enabled: config.usb.enabled },
+  };
+}
+
 export class MockStrummerClient extends StrummerWebSocketClient {
+  private mockNetwork: MockStoredNetworkConfig = buildMockNetworkConfig();
+  private mockNetworkRevision = 1;
   private mockConfig: ServerConfigData = buildMockConfig();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private startTime = 0;
@@ -97,6 +201,68 @@ export class MockStrummerClient extends StrummerWebSocketClient {
     this.mockConfig = { ...this.mockConfig, config: JSON.parse(JSON.stringify(config)) };
     this.emit('config', this.mockConfig);
     this.emit('apply-config-result', { requestId, success: true, message: 'Mock configuration applied (preview only; not saved to disk).' });
+  }
+
+  private mockNetworkSettings(): NetworkSettingsData {
+    return {
+      settings: publicMockNetworkConfig(this.mockNetwork),
+      revision: `mock-${this.mockNetworkRevision}`,
+      supported: true,
+      reason: 'Mock preview: settings are kept in memory only.',
+    };
+  }
+
+  private mockNetworkStatus(): NetworkStatusData {
+    return this.mockNetwork.enabled
+      ? { supported: true, mode: 'hotspot', enabled: true, connected: true,
+          interface: this.mockNetwork.wifi.interface, activeConnection: this.mockNetwork.wifi.hotspot.ssid,
+          addresses: [this.mockNetwork.wifi.hotspot.address], message: 'Mock hotspot active.' }
+      : { supported: true, mode: 'disabled', enabled: false, connected: false,
+          message: 'Network management is disabled.' };
+  }
+
+  override requestNetworkSettings(): void {
+    queueMicrotask(() => this.emit<NetworkSettingsData>('network-settings', this.mockNetworkSettings()));
+  }
+
+  override requestNetworkStatus(): void {
+    queueMicrotask(() => this.emit<NetworkStatusData>('network-status', this.mockNetworkStatus()));
+  }
+
+  override applyNetworkSettings(settings: SubmittedNetworkConfig, revision: string, requestId: string): void {
+    const fail = (error: string) => this.emit<NetworkSettingsResult>('network-settings-result', { requestId, success: false, error });
+    if (revision !== `mock-${this.mockNetworkRevision}`) {
+      fail('Network settings changed. Reload them before applying.');
+      return;
+    }
+    const oldById = new Map(this.mockNetwork.wifi.networks.map(n => [n.id, n]));
+    const hotspotPassword = settings.wifi.hotspot.password || this.mockNetwork.wifi.hotspot.password;
+    if (settings.enabled && settings.wifi.enabled && !hotspotPassword) {
+      fail('A hotspot password is required before enabling Wi-Fi management.');
+      return;
+    }
+    this.mockNetwork = {
+      enabled: settings.enabled,
+      wifi: {
+        enabled: settings.wifi.enabled,
+        interface: settings.wifi.interface,
+        connectionTimeout: settings.wifi.connectionTimeout,
+        reconnectGrace: settings.wifi.reconnectGrace,
+        networks: settings.wifi.networks.map(n => ({
+          id: n.id, ssid: n.ssid, hidden: n.hidden,
+          password: n.password || oldById.get(n.id)?.password || null,
+        })),
+        hotspot: { ssid: settings.wifi.hotspot.ssid, address: settings.wifi.hotspot.address, password: hotspotPassword },
+      },
+      usb: { enabled: settings.usb.enabled },
+    };
+    this.mockNetworkRevision++;
+    const saved = this.mockNetworkSettings();
+    this.emit<NetworkSettingsResult>('network-settings-result', {
+      requestId, success: true, settings: saved.settings!, revision: saved.revision,
+    });
+    this.emit<NetworkSettingsData>('network-settings', saved);
+    this.emit<NetworkStatusData>('network-status', this.mockNetworkStatus());
   }
 
   override renameConfig(oldName: string, newName: string): void {
@@ -120,7 +286,7 @@ export class MockStrummerClient extends StrummerWebSocketClient {
     this.startTime = performance.now();
     this.lastStrumTime = this.startTime;
     queueMicrotask(() => {
-      this.emit<string>('connection-state', 'connected');
+      this.setConnectionState('connected');
       this.emit<DeviceStatusData>('device-status', {
         status: 'connected', deviceConnected: true,
         message: 'Mock tablet connected', timestamp: Date.now(),
@@ -140,7 +306,7 @@ export class MockStrummerClient extends StrummerWebSocketClient {
 
   override disconnect(): void {
     if (this.tickTimer) { clearInterval(this.tickTimer); this.tickTimer = null; }
-    this.emit<string>('connection-state', 'disconnected');
+    this.setConnectionState('disconnected');
   }
 
   override updateConfig(path: string, value: unknown): void {
