@@ -4,6 +4,7 @@ import asyncio
 import builtins
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -44,7 +45,7 @@ def test_status_updates_chord_and_tablet_without_preset_row():
     state.apply_message(config_message("My preset.json"))
     state.apply_message({"type": "status", "deviceConnected": True})
     assert state.lines() == (
-        "Chord: C", "Tablet: connected", "IP: 192.168.1.12",
+        "Chord: C", "Oct:4", "Tablet: connected", "IP: 192.168.1.12",
     )
     state.apply_message({"type": "notes-changed", "notes": [
         {"notation": "D", "octave": 4},
@@ -53,9 +54,212 @@ def test_status_updates_chord_and_tablet_without_preset_row():
     ]})
     assert state.chord == "Chord: Dm"
     state.apply_message({"type": "status", "deviceConnected": False})
-    assert state.lines()[1] == "Tablet: waiting"
+    assert state.lines()[2] == "Tablet: waiting"
     state.apply_message(config_message("next.json", []))
-    assert state.lines() == ("Chord: --", "Tablet: waiting", "IP: 192.168.1.12")
+    assert state.lines() == ("Chord: --", "Oct:4", "Tablet: waiting", "IP: 192.168.1.12")
+
+
+def harmonic_message(root="C", octave=4, offset=0, mode="major", entries=None, action=None):
+    message = config_message(offset=offset)
+    message["data"]["config"] = {"strummer": {
+        "pitch": {"startingOctave": octave},
+        "harmonicContext": {"startingRoot": root, "startingMode": mode},
+        "chordModes": {mode: entries if entries is not None else [
+            {"degree": 1, "quality": "major", "display": "I"},
+            {"degree": 6, "quality": "minor", "display": "vi"},
+        ]},
+        "actionRules": {
+            "groups": [{"id": "chords", "buttons": ["code:1", "code:2"]}],
+            "groupRules": [{"groupId": "chords", "action": action or {"type": "chord-mode"}}],
+        },
+    }}
+    return message
+
+
+def test_chord_mode_shows_root_degree_and_octave_and_retains_context_for_notes():
+    state = oled.OLEDState(backend_connected=True, ip="IP: 192.168.50.1")
+    state.apply_message(harmonic_message(octave=5))
+    assert state.lines() == ("I: C", "Oct:5 Root:C", "Tablet: waiting", "IP: 192.168.50.1")
+    state.apply_message({"type": "notes-changed", "notes": [
+        {"notation": "E", "octave": 3},
+        {"notation": "A", "octave": 4},
+        {"notation": "C", "octave": 4},
+        {"notation": "A", "octave": 5},
+    ]})
+    assert state.lines()[:2] == ("vi: Am/E", "Oct:5 Root:C")
+    state.apply_message(harmonic_message(octave=6, offset=2))
+    assert state.lines()[:2] == ("I: D", "Oct:6 Root:D")
+
+
+@pytest.mark.parametrize("root,offset,expected", [
+    ("B", 2, "Oct:5 Root:C#"),
+    ("C", -1, "Oct:3 Root:B"),
+    ("Bb", 12, "Oct:5 Root:Bb"),
+    ("C", -12, "Oct:3 Root:C"),
+])
+def test_octave_and_root_match_transposed_perform_controls(root, offset, expected):
+    state = oled.OLEDState(backend_connected=True)
+    state.apply_message(harmonic_message(root=root, offset=offset))
+    assert state.lines()[1] == expected
+
+
+def test_progression_octave_override_and_leaving_chord_mode_clear_relative_labels():
+    state = oled.OLEDState(backend_connected=True)
+    state.apply_message(harmonic_message())
+    state.apply_message(harmonic_message(root="B", octave=4, offset=12, action={
+        "type": "chord-progression", "progression": "fixed", "octave": 2,
+    }))
+    assert state.lines()[:2] == ("Chord: C", "Oct:3")
+    assert state.root is None
+    assert not state.mode_entries
+
+
+@pytest.mark.parametrize("notes,entry,expected", [
+    ([("Bb", 4), ("D", 5), ("F", 5)],
+     {"degree": 7, "alteration": -1, "quality": "major", "display": "bVII"}, "bVII"),
+    ([("F#", 4), ("A#", 4), ("C#", 5)],
+     {"degree": 4, "alteration": 1, "quality": "major", "display": "#IV"}, "#IV"),
+    ([("G", 4), ("B", 4), ("D", 5), ("F", 5)],
+     {"degree": 5, "quality": "major", "extension": "7", "display": "V"}, "V"),
+    ([("B", 3), ("D", 4), ("F", 4), ("A", 4)],
+     {"degree": 7, "quality": "half-diminished", "extension": "m7b5", "display": "vii"}, "vii"),
+    ([("D", 4), ("F#", 4), ("A", 4)],
+     {"degree": 2, "quality": "major", "display": "V/V"}, "V/V"),
+    ([("A", 4), ("C", 5), ("E", 5)],
+     {"degree": 6, "quality": "minor", "display": "My custom chord"}, "My custom chord"),
+])
+def test_chord_labels_use_config_display_verbatim(notes, entry, expected):
+    assert oled.describe_mode_chord(notes, "C", [entry])[0] == expected
+
+
+def test_selected_entry_disambiguates_equivalent_chords_and_is_checked_against_notes():
+    entries = [
+        {"degree": 1, "quality": "major", "extension": "6", "display": "I6"},
+        {"degree": 6, "quality": "minor", "extension": "7", "display": "vi"},
+    ]
+    notes = [("A", 3), ("C", 4), ("E", 4), ("G", 4)]
+    assert oled.describe_mode_chord(notes, "C", entries) == ("vi", "Am7")
+    assert oled.describe_mode_chord(notes, "C", entries, 0) == ("I6", "C6")
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message(entries=entries)
+    message["data"]["notes"] = [{"notation": name, "octave": octave} for name, octave in notes]
+    state.apply_message(message)
+    state.apply_message({"type": "action-event", "action": "set-chord-from-mode", "params": [0]})
+    assert state.lines()[0] == "I6: C6"
+    state.apply_message({"type": "notes-changed", "notes": [
+        {"notation": "G", "octave": 4}, {"notation": "B", "octave": 4}, {"notation": "D", "octave": 5},
+    ]})
+    assert state.lines()[0] == "Chord: G"
+
+
+def test_transposition_changes_chord_and_root_but_not_config_label():
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message(offset=2)
+    message["data"]["notes"] = [
+        {"notation": "A", "octave": 4}, {"notation": "C", "octave": 5}, {"notation": "E", "octave": 5},
+    ]
+    state.apply_message(message)
+    assert state.lines()[:2] == ("vi: Bm", "Oct:4 Root:D")
+
+
+@pytest.mark.parametrize("display", [None, ""])
+def test_missing_or_blank_label_is_not_generated_or_borrowed_from_another_entry(display):
+    entries = [
+        {"degree": 6, "quality": "minor"},
+        {"degree": 6, "quality": "minor", "display": "Other label"},
+    ]
+    if display is not None:
+        entries[0]["display"] = display
+    notes = [("A", 4), ("C", 5), ("E", 5)]
+    assert oled.describe_mode_chord(notes, "C", entries, 0) == (display, "Am")
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message(entries=entries)
+    message["data"]["notes"] = [{"notation": name, "octave": octave} for name, octave in notes]
+    state.apply_message(message)
+    state.apply_message({"type": "action-event", "action": "set-chord-from-mode", "params": [0]})
+    assert state.lines()[:2] == ("Chord: Am", "Oct:4 Root:C")
+
+
+def test_config_label_edits_update_existing_display_without_another_chord_press():
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message()
+    state.apply_message(message)
+    message["data"]["config"]["strummer"]["chordModes"]["major"][0]["display"] = "Tonic"
+    state.apply_message(message)
+    assert state.lines()[0] == "Tonic: C"
+
+
+def test_label_only_edit_preserves_selection_between_equivalent_pitch_sets():
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message(entries=[
+        {"degree": 1, "quality": "major", "extension": "6", "display": "I6"},
+        {"degree": 6, "quality": "minor", "extension": "7", "display": "vi"},
+    ])
+    message["data"]["notes"] = [
+        {"notation": "A", "octave": 3}, {"notation": "C", "octave": 4},
+        {"notation": "E", "octave": 4}, {"notation": "G", "octave": 4},
+    ]
+    state.apply_message(message)
+    state.apply_message({"type": "action-event", "action": "set-chord-from-mode", "params": [0]})
+    assert state.lines()[0] == "I6: C6"
+    updated = json.loads(json.dumps(message))
+    updated["data"]["config"]["strummer"]["chordModes"]["major"][0]["display"] = "Tonic sixth"
+    state.apply_message(updated)
+    assert state.selected_index == 0
+    assert state.lines()[0] == "Tonic sixth: C6"
+
+
+def test_all_bundled_chord_labels_are_used_exactly_as_configured():
+    path = Path(__file__).resolve().parents[3] / "public/configs/default.json"
+    modes = json.loads(path.read_text())["strummer"]["chordModes"]
+    for entries in modes.values():
+        for index, raw_entry in enumerate(entries):
+            entry = oled.resolve_chord_mode_entry(raw_entry)
+            root = oled.Note.notation_at_index(oled.chord_mode_semitones(entry))
+            notes = [(note.notation, note.octave)
+                     for note in oled.Note.parse_chord(root + entry["chordSuffix"], 4)]
+            assert oled.describe_mode_chord(notes, "C", entries, index)[0] == raw_entry["display"]
+
+
+def test_orphaned_group_rules_do_not_enable_chord_mode():
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message()
+    message["data"]["config"]["strummer"]["actionRules"]["groups"] = []
+    state.apply_message(message)
+    assert state.lines()[:2] == ("Chord: C", "Oct:4")
+
+
+def test_runtime_mode_overrides_starting_mode_and_resets_old_selection():
+    state = oled.OLEDState(backend_connected=True)
+    message = harmonic_message()
+    state.apply_message(message)
+    state.apply_message({"type": "action-event", "action": "set-chord-from-mode", "params": [0]})
+    message["data"]["harmonicContextMode"] = "other"
+    message["data"]["config"]["strummer"]["chordModes"]["other"] = [
+        {"degree": 1, "quality": "major", "extension": "maj7"},
+    ]
+    state.apply_message(message)
+    assert state.mode_entries == [{"degree": 1, "quality": "major", "extension": "maj7"}]
+    assert state.selected_index is None
+    assert state.lines()[0] == "Chord: C"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("pitch", {"startingOctave": True}),
+    ("pitch", {"startingOctave": 9}),
+    ("harmonicContext", {"startingRoot": "H"}),
+    ("chordModes", []),
+    ("actionRules", {"groups": [], "groupRules": [{"groupId": [], "action": {}}]}),
+])
+def test_invalid_harmonic_context_does_not_partially_update_state(field, value):
+    state = oled.OLEDState(backend_connected=True)
+    state.apply_message(harmonic_message())
+    before = state.lines()
+    message = harmonic_message(offset=2)
+    message["data"]["config"]["strummer"][field] = value
+    with pytest.raises(ValueError):
+        state.apply_message(message)
+    assert state.lines() == before
 
 
 def test_transpose_is_retained_for_notes_changed_and_reset_on_reconnect():
@@ -74,13 +278,16 @@ def test_transpose_is_retained_for_notes_changed_and_reset_on_reconnect():
 
 def test_disconnect_clears_stale_musical_state_but_keeps_ip():
     state = oled.OLEDState(backend_connected=True, ip="IP: 10.0.0.5")
-    state.apply_message(config_message())
+    state.apply_message(harmonic_message())
+    state.apply_message({"type": "action-event", "action": "set-chord-from-mode", "params": [0]})
     state.apply_message({"type": "status", "deviceConnected": True})
     state.disconnect()
     assert state.lines() == (
         "Sketchatone", "Backend offline", "Reconnecting...", "IP: 10.0.0.5",
     )
     assert (state.chord, state.tablet_connected) == ("Chord: --", False)
+    assert state.root is None and state.selected_index is None
+    assert not state.notes and not state.mode_entries
 
 
 @pytest.mark.parametrize("message", [
@@ -143,35 +350,43 @@ class MemoryScreen:
         self.frames.append(image.copy())
 
 
-def test_renderer_fits_three_status_rows_and_only_redraws_changes():
+def test_renderer_fits_four_status_rows_and_only_redraws_changes():
     pytest.importorskip("luma.core.render")
     image_chops = pytest.importorskip("PIL.ImageChops")
     screen = MemoryScreen()
     renderer = oled.OLEDRenderer(screen)
-    lines = ("Chord: " + "Long chord " * 10, "Tablet: connected", "IP: 192.168.1.12")
+    lines = ("Chord: " + "Long chord " * 10, "Oct:4 Root:C", "Tablet: connected", "IP: 192.168.1.12")
     renderer.render(lines)
     renderer.render(lines)
     assert len(screen.frames) == 1
     frame = screen.frames[0]
     assert frame.size == (128, 64)
-    for y in (0, 16, 32):
+    for y in (0, 16, 32, 48):
         assert frame.crop((0, y, 128, y + 16)).getbbox() is not None
-    assert frame.crop((0, 48, 128, 64)).getbbox() is None
     renderer.render(("Chord: Dm", *lines[1:]))
     assert len(screen.frames) == 2
     assert image_chops.difference(frame, screen.frames[1]).getbbox()[3] <= 16
 
 
-def test_renderer_clears_fourth_offline_row_after_reconnect():
+def test_renderer_replaces_offline_rows_after_reconnect():
     pytest.importorskip("luma.core.render")
     screen = MemoryScreen()
     renderer = oled.OLEDRenderer(screen)
     state = oled.OLEDState(ip="IP: 192.168.1.12")
     renderer.render(state.lines())
-    assert screen.frames[-1].crop((0, 48, 128, 64)).getbbox() is not None
+    offline = screen.frames[-1]
     state.backend_connected = True
+    state.apply_message(harmonic_message())
     renderer.render(state.lines())
-    assert screen.frames[-1].crop((0, 48, 128, 64)).getbbox() is None
+    online = screen.frames[-1]
+    image_chops = pytest.importorskip("PIL.ImageChops")
+    for y in (0, 16, 32):
+        assert image_chops.difference(
+            offline.crop((0, y, 128, y + 16)), online.crop((0, y, 128, y + 16)),
+        ).getbbox() is not None
+    assert image_chops.difference(
+        offline.crop((0, 48, 128, 64)), online.crop((0, 48, 128, 64)),
+    ).getbbox() is None
 
 
 def test_renderer_handles_non_ascii_and_control_characters():
@@ -179,6 +394,26 @@ def test_renderer_handles_non_ascii_and_control_characters():
     screen = MemoryScreen()
     oled.OLEDRenderer(screen).render(("Notes: Caf\u00e9\nTest", "Tablet: waiting", "IP: --"))
     assert screen.frames[0].getbbox() is not None
+
+
+@pytest.mark.parametrize("lines", [
+    ("VIm: Am", "Oct:4 Root:C", "Tablet: connected", "IP: 192.168.50.1"),
+    ("bVIIm7b5: G#m7b5", "Oct:8 Root:F#", "Tablet: waiting", "IP: 192.168.50.1"),
+    ("V7: G7", "Oct:0 Root:Bb", "Tablet: connected", "IP: 192.168.50.1"),
+])
+def test_harmonic_status_text_fits_without_truncating_labels(lines):
+    pytest.importorskip("luma.core.render")
+    image_draw = pytest.importorskip("PIL.ImageDraw")
+    image = pytest.importorskip("PIL.Image")
+    screen = MemoryScreen()
+    renderer = oled.OLEDRenderer(screen)
+    draw = image_draw.Draw(image.new("1", screen.size))
+    for line in lines:
+        bounds = draw.textbbox((0, 0), line, font=renderer.font)
+        assert bounds[2] <= screen.width
+        assert bounds[3] <= 16
+    renderer.render(lines)
+    assert len(screen.frames) == 1
 
 
 @pytest.mark.asyncio
@@ -194,7 +429,10 @@ async def test_real_websocket_messages_and_reconnect(caplog):
         connections += 1
         if connections == 1:
             await websocket.send("not JSON")
-            await websocket.send(json.dumps(config_message()))
+            await websocket.send(json.dumps(harmonic_message(octave=5)))
+            await websocket.send(json.dumps({
+                "type": "action-event", "action": "set-chord-from-mode", "params": [0],
+            }))
             await websocket.send(json.dumps({"type": "status", "deviceConnected": True}))
             received.set()
             await release.wait()
@@ -215,6 +453,7 @@ async def test_real_websocket_messages_and_reconnect(caplog):
             await asyncio.wait_for(received.wait(), 2)
             await wait_until(lambda: state.tablet_connected)
             assert state.chord == "Chord: C"
+            assert state.lines()[:2] == ("I: C", "Oct:5 Root:C")
             release.set()
             await wait_until(lambda: not state.backend_connected)
             assert state.chord == "Chord: --"
@@ -222,6 +461,8 @@ async def test_real_websocket_messages_and_reconnect(caplog):
             await wait_until(lambda: state.chord == "Chord: Dm")
             assert state.backend_connected
             assert not state.tablet_connected
+            assert state.lines()[:2] == ("Chord: Dm", "Oct:4")
+            assert state.root is None and state.selected_index is None
         finally:
             release.set()
             task.cancel()

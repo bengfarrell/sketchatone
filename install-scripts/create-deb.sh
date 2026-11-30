@@ -181,7 +181,7 @@ Version: $VERSION
 Section: sound
 Priority: optional
 Architecture: $ARCH
-Depends: python3 (>= 3.11), python3-venv, python3-rtmidi, python3-evdev, libhidapi-hidraw0, libhidapi-dev, libusb-1.0-0-dev, libudev-dev, pkg-config, libasound2, libasound2-dev, python3-dev, build-essential
+Depends: python3 (>= 3.11), python3-venv, python3-rtmidi, python3-evdev, libhidapi-hidraw0, libhidapi-dev, libusb-1.0-0-dev, libudev-dev, pkg-config, libasound2, libasound2-dev, python3-dev, build-essential, network-manager, dnsmasq-base, wpasupplicant, iptables
 Maintainer: Sketchatone Project
 Description: MIDI Strummer for Drawing Tablets
  Sketchatone converts drawing tablet input into expressive MIDI output,
@@ -257,11 +257,13 @@ if [ ! -f /opt/sketchatone/configs/config.json ]; then
 fi
 
 # Reload systemd daemon to recognize new service
-# Device networking is separate from presets and disabled until explicitly configured.
-# Do not overwrite existing credentials or install/activate NetworkManager on upgrades.
+# Provision recovery networking only on fresh installs; upgrades preserve opt-outs.
 install -d -m 700 /etc/sketchatone
 if [ -f /etc/sketchatone/network.json ]; then
     chmod 600 /etc/sketchatone/network.json
+elif [ -z "${2:-}" ]; then
+    systemctl enable --now NetworkManager
+    "$PYTHON" -m sketchatone.cli.network_setup
 fi
 systemctl daemon-reload
 
@@ -279,14 +281,14 @@ detect_current_mode() {
 }
 
 # dpkg passes the previously-configured version in $2 on upgrade, empty on first install.
-# First install → use default mode (usb-trigger).
+# First install → keep the dashboard and recovery networking available at boot.
 # Upgrade/reinstall → preserve existing mode (e.g. always-on set by the user).
 # Either way, we still re-run sketchatone-setup so udev rules are regenerated against
 # the (possibly updated) device configs shipped in this version.
 echo ""
 echo "🔧 Setting up udev rules and auto-start..."
 if [ -z "${2:-}" ]; then
-    INSTALL_MODE="usb-trigger"
+    INSTALL_MODE="always-on"
     echo "  → First install, using default mode: $INSTALL_MODE"
 else
     INSTALL_MODE="$(detect_current_mode)"

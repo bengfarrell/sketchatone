@@ -43,7 +43,7 @@ import '../strum-visualizers/strum-events-display.js';
 // Action rules config component
 import '../action-rules-config/action-rules-config.js';
 import { ActionRulesConfigComponent } from '../action-rules-config/action-rules-config.js';
-import { ActionRulesConfig, type ButtonId } from '../../models/action-rules.js';
+import { ActionRulesConfig, type ButtonId, type GroupAction } from '../../models/action-rules.js';
 
 // MIDI devices config component
 import '../midi-devices-config/midi-devices-config.js';
@@ -59,7 +59,7 @@ import '../chord-mode-editor/chord-mode-editor.js';
 // Chord mode performance panel
 import '../chord-mode-performance/chord-mode-performance.js';
 import '../performance-chord-view/performance-chord-view.js';
-import type { PerformanceGroupActionChange } from '../performance-chord-view/performance-chord-view.js';
+import type { PerformanceGroupActionChange, PerformanceControlChange, PerformanceButtonTrigger } from '../performance-chord-view/performance-chord-view.js';
 
 // Device buttons management panel
 import '../device-buttons-panel/device-buttons-panel.js';
@@ -94,7 +94,7 @@ import {
 import { MockStrummerClient } from '../../utils/mock-strummer-client.js';
 import '../config-json-editor/config-json-editor.js';
 import type { ConfigJsonEditor } from '../config-json-editor/config-json-editor.js';
-import type { ApplyConfigResult } from '../../types/tablet-events.js';
+import type { ApplyConfigResult, RescanUsbDevicesResult } from '../../types/tablet-events.js';
 import type { StrumEventData, ServerConfigData, CombinedEventData } from '../../types/tablet-events.js';
 import type { StrumTabletEvent } from '../strum-visualizers/strum-events-display.js';
 import type { MidiStrummerConfigData } from '../../models/midi-strummer-config.js';
@@ -145,6 +145,14 @@ export class SketchatoneDashboard extends LitElement {
 
   @state()
   private performanceSystemTab: 'devices' | 'network' | 'diagnostics' = 'devices';
+
+  @state()
+  private usbRescanRequest: string | null = null;
+
+  @state()
+  private usbRescanResult: RescanUsbDevicesResult | null = null;
+
+  private usbRescanTimeout: ReturnType<typeof setTimeout> | null = null;
 
   @state()
   private performanceActionsTab: 'actions' | 'groups' | 'device-buttons' = 'actions';
@@ -389,6 +397,7 @@ export class SketchatoneDashboard extends LitElement {
 
   @state()
   private performanceChordAction: ServerActionEvent | null = null;
+  private lastPerformanceChordAction: ServerActionEvent | null = null;
   private performanceChordClearTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Form state for the Actions/Groups panels (drives the panel header swap)
@@ -452,6 +461,7 @@ export class SketchatoneDashboard extends LitElement {
     if (this.renameTimeout) clearTimeout(this.renameTimeout);
     if (this.chordModeClearTimer) clearTimeout(this.chordModeClearTimer);
     if (this.performanceChordClearTimer) clearTimeout(this.performanceChordClearTimer);
+    if (this.usbRescanTimeout) clearTimeout(this.usbRescanTimeout);
     this.client.cleanup();
   }
 
@@ -466,12 +476,21 @@ export class SketchatoneDashboard extends LitElement {
   }
 
   private setupClient() {
+    this.client.on<RescanUsbDevicesResult>('rescan-usb-devices-result', result => {
+      if (result.requestId === this.usbRescanRequest) this.finishUsbRescan(result);
+    });
     this.client.onConnectionStateChange((state) => {
       if (this.initialConnectionPending && state !== 'connecting') {
         this.finishInitialConnection();
         if (state === 'connected') this.client.setAutoReconnect(true);
       }
       this.websocketConnected = state === 'connected';
+      if (!this.websocketConnected && this.usbRescanRequest) {
+        this.finishUsbRescan({
+          requestId: this.usbRescanRequest, success: false,
+          message: 'Connection lost during rescan. Reconnect to inspect device status.',
+        });
+      }
       if (!this.websocketConnected) this.closePerformanceNavigation();
       this.dispatchEvent(new CustomEvent('connection-change', {
         detail: { connected: this.websocketConnected },
@@ -560,6 +579,7 @@ export class SketchatoneDashboard extends LitElement {
     // Listen for action events (button presses and their actions)
     this.client.onActionEvent((event: ServerActionEvent) => {
       if (event.action === 'set-chord-from-mode' || event.action === 'set-chord-in-progression') {
+        this.lastPerformanceChordAction = event;
         if (this.performanceChordClearTimer) clearTimeout(this.performanceChordClearTimer);
         this.performanceChordAction = event;
         this.performanceChordClearTimer = setTimeout(() => {
@@ -1125,6 +1145,25 @@ export class SketchatoneDashboard extends LitElement {
    */
   private handleMidiDevicesRefresh() {
     this.client.requestMidiDevices();
+  }
+
+  private handleUsbRescan() {
+    if (!this.websocketConnected || this.usbRescanRequest) return;
+    const requestId = `usb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    this.usbRescanRequest = requestId;
+    this.usbRescanResult = null;
+    this.usbRescanTimeout = setTimeout(() => this.finishUsbRescan({
+      requestId, success: false,
+      message: 'Rescan response timed out. Device status is unknown; check the connection and server logs.',
+    }), 15000);
+    this.client.rescanUsbDevices(requestId);
+  }
+
+  private finishUsbRescan(result: RescanUsbDevicesResult) {
+    if (this.usbRescanTimeout) clearTimeout(this.usbRescanTimeout);
+    this.usbRescanTimeout = null;
+    this.usbRescanRequest = null;
+    this.usbRescanResult = result;
   }
 
   /**
@@ -1862,6 +1901,15 @@ export class SketchatoneDashboard extends LitElement {
         ${viewNavigation('performance-system-tabs', 'System views',
           (['devices', 'network', 'diagnostics'] as const).map(id => ({ id, label: labels[id] })),
           this.performanceSystemTab, value => { this.performanceSystemTab = value; })}
+        <div class="system-device-actions">
+          <${this.tags.button} class="rescan-usb-devices" variant="secondary" size="xl"
+            ?disabled=${!this.websocketConnected || !!this.usbRescanRequest}
+            @click=${this.handleUsbRescan}>${this.usbRescanRequest ? 'Rescanning...' : 'Rescan USB Devices'}</${this.tags.button}>
+          <span class="usb-rescan-status" role="status" aria-live="polite">
+            ${this.usbRescanRequest ? 'Checking devices...' : this.usbRescanResult
+              ? `${this.usbRescanResult.success ? '' : 'Rescan incomplete. '}${this.usbRescanResult.message}` : ''}
+          </span>
+        </div>
         ${this.performanceSystemTab === 'diagnostics' ? this.renderPerformanceDiagnosticsTabs() : ''}
         <div class="performance-system-content">
           <div id="performance-system-tabs-devices-panel" role="tabpanel" aria-labelledby="performance-system-tabs-devices-tab"
@@ -2120,7 +2168,9 @@ export class SketchatoneDashboard extends LitElement {
               .connected=${connected}
               .pressedButtons=${this.getPressedButtonIds()}
               .activeAction=${this.performanceChordAction}
-              @group-action-change=${this.handlePerformanceGroupActionChange}>
+              @group-action-change=${this.handlePerformanceGroupActionChange}
+              @performance-control-change=${this.handlePerformanceControlChange}
+              @performance-button-trigger=${this.handlePerformanceButtonTrigger}>
             </performance-chord-view>
             ${section === 'strum-settings' ? this.renderPerformanceStrumSettings() : ''}
             ${section === 'system' ? this.renderPerformanceSystemView() : ''}
@@ -2168,6 +2218,58 @@ export class SketchatoneDashboard extends LitElement {
       ...actionRules,
       groupRules: actionRules.groupRules.map(rule => rule.id === ruleId ? { ...rule, action } : rule),
     });
+    this.reapplyPerformanceChord(ruleId, undefined, action);
+  }
+
+  private handlePerformanceButtonTrigger(event: CustomEvent<PerformanceButtonTrigger>) {
+    if (!this.websocketConnected) return;
+    this.client.triggerButton(event.detail.button, event.detail.trigger);
+  }
+
+  private handlePerformanceControlChange(event: CustomEvent<PerformanceControlChange>) {
+    const strummer = this.fullConfig?.strummer;
+    if (!this.websocketConnected || !strummer) return;
+    const { control, value } = event.detail;
+    if (control === 'pitch-offset') {
+      this.updateConfig('strummer.pitch', {
+        startingOctave: strummer.pitch?.startingOctave ?? 4,
+        startingOffset: value,
+      });
+    } else {
+      this.updateConfig('strummer.harmonicContext', {
+        startingRoot: strummer.harmonicContext?.startingRoot ?? 'C',
+        startingMode: this.strummerConfig?.harmonicContextMode ?? strummer.harmonicContext?.startingMode ?? 'major',
+        [control === 'root' ? 'startingRoot' : 'startingMode']: value,
+      });
+      this.reapplyPerformanceChord(undefined, control === 'mode' ? value : undefined);
+    }
+  }
+
+  private reapplyPerformanceChord(ruleId?: string, modeName?: string, action?: GroupAction) {
+    const strummer = this.fullConfig?.strummer;
+    const rules = strummer?.actionRules;
+    const rule = rules?.groupRules.find(candidate =>
+      (!ruleId || candidate.id === ruleId) &&
+      (candidate.action.type === 'chord-mode' || candidate.action.type === 'chord-progression') &&
+      rules.groups.some(group => group.id === candidate.groupId));
+    const group = rules?.groups.find(candidate => candidate.id === rule?.groupId);
+    if (!rule || !group?.buttons.length) return;
+    const last = this.lastPerformanceChordAction;
+    let index = 0;
+    if (last?.ruleId === rule.id) {
+      const previous = last.button ? group.buttons.findIndex(button => button === last.button)
+        : last.action === 'set-chord-from-mode' ? last.params[0] : last.params[1];
+      if (typeof previous === 'number' && Number.isInteger(previous) && previous >= 0 && previous < group.buttons.length) {
+        index = previous;
+      }
+    }
+    if ((action ?? rule.action).type === 'chord-mode') {
+      const mode = modeName ?? this.strummerConfig?.harmonicContextMode ?? strummer?.harmonicContext?.startingMode ?? 'major';
+      const entries = strummer?.chordModes?.[mode];
+      if (!entries?.length) return;
+      if (index >= entries.length) index = 0;
+    }
+    this.client.triggerButton(group.buttons[index], rule.trigger ?? 'release');
   }
 
   render() {

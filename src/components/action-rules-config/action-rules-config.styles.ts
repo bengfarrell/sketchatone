@@ -384,6 +384,26 @@ export const styles = css`
   .group-member-label { min-width: 0; overflow-wrap: anywhere; }
   .group-position { flex-shrink: 0; }
 
+  .group-order.editable { flex-direction: column; margin-bottom: 12px; }
+  .group-order.editable .group-member { align-items: center; }
+  .group-order.editable .group-member-label { flex: 1; }
+
+  .group-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    align-self: stretch;
+    padding: 4px;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .group-drag-handle:active { cursor: grabbing; }
+  .group-drag-handle svg { pointer-events: none; }
+  .group-member.dragging { opacity: 0.5; }
+  .group-member.drop-before { box-shadow: 0 -3px 0 var(--sketch-color-focus); }
+  .group-member.drop-after { box-shadow: 0 3px 0 var(--sketch-color-focus); }
+
   .group-member.pressed {
     border-color: var(--spectrum-positive-color-900);
     color: var(--spectrum-positive-color-900);

@@ -78,6 +78,16 @@ All three receive the existing connection's live data, and mock events are
 identified as mock. The selected diagnostic view is remembered when switching
 System tabs. Both levels of tabs, the header, and footer stay fixed; only System
 content scrolls.
+**Rescan USB Devices**, available above every System tab, restarts enabled
+keyboard/numpad listeners and checks for a disconnected tablet. Use it after
+unplugging and reconnecting a USB number pad; no reboot is needed. The button
+shows scan progress and results, and prevents overlapping requests. Held-key
+state is cleared without triggering musical release actions. Tablet keyboard
+interfaces remain excluded to avoid duplicate express-key events.
+The rescan also refreshes the MIDI device list, but does not reopen MIDI
+connections or change saved selections. Use the MIDI device controls to
+reconnect a MIDI port. No new automatic device polling is enabled; existing
+tablet polling settings are unchanged. In mock mode, no hardware is scanned.
 The separate `/test`, `/midi`, and `/network` routes have been removed.
 The original MIDI and Network Settings panels remain available at `/panels`.
 Shared navigation preserves the WebSocket connection, theme preference, and
@@ -248,12 +258,14 @@ Select **Progressions** to switch the group action to `chord-progression`,
 automatically selecting the first non-empty progression in config order.
 The progression name below the chord grid is a dropdown that lets you choose a
 different progression; there is no duplicate picker next to the mode buttons.
-In relative mode, the controls below the grid have a root dropdown on one row
-and chord-mode buttons on a separate row underneath it. Root selection is
-currently a design-only preview: it does not change the displayed chords,
-playback, or saved configuration.
-The major/minor/jazz/custom mode labels are also buttons for design preview;
-the active mode is highlighted, but clicking them does not yet change the mode.
+In relative mode, the controls below the grid include the root dropdown
+and chord-mode buttons underneath it. Choosing a root or a major/minor/jazz/custom
+mode updates the backend and saved harmonic context, and reapplies the selected
+chord (or the first mapped chord if none has been selected).
+Both modes include an **Octave** numeric display with **-** and **+** buttons.
+Enter an octave from 0 to 8, or use the buttons to transpose the system by whole
+octaves. The display follows hardware transposition too, and existing semitone
+transposition and progression octave overrides are preserved.
 The performance view omits explanatory paragraphs to leave more room for chords;
 preview and disabled-control explanations are available as tooltips. Missing
 configuration and connection status messages remain visible.
@@ -266,8 +278,11 @@ the selected group rule through the existing config API. Other rules, button
 order, and trigger settings are preserved. A progression's explicit octave
 override is retained when changing progressions or toggling back and forth in
 the same view. These changes apply to the configured hardware/keyboard inputs;
-tiles are visual indicators, not clickable chord triggers. Mapping controls
-are disabled when disconnected.
+tiles can also be clicked, tapped, or activated with Enter/Space to trigger the
+same configured action as the corresponding hardware button or key. Root, mode,
+and progression changes reapply the selected chord without changing input order
+or trigger settings. Unassigned tiles and backend-dependent controls are disabled
+when unavailable or disconnected.
 
 For design work, use `http://localhost:3000/perform?mock=1`. Browser back and
 forward navigation updates the view without replacing the dashboard connection.
@@ -297,7 +312,7 @@ Access from another device on your network: `http://<pi-hostname>` (or `http://<
 
 The **Network** panel is independent of musical presets. With the Python server
 started using `--network-config PATH`, it exposes device-level JSON and form
-controls for opt-in NetworkManager management:
+controls for NetworkManager management:
 
 - Add, remove, and reorder Wi-Fi networks. The first successful connection wins;
   internet access is not required.
@@ -315,7 +330,12 @@ Saved passwords are never returned to the browser. Leaving a password unchanged
 preserves it; enter a replacement to change it. Network settings are not part of
 config/preset import or export. The JSON view uses the same redacted draft.
 
-Management is disabled by default. Unsupported platforms, a missing
+Fresh packaged Pi installs enable management and always-on startup, importing
+saved personal/open Wi-Fi networks. If none connect, join **Sketchatone** with
+the public default password **sketchatone** and open `http://192.168.50.1`
+(port 80). Replace that password here. Upgrades preserve existing settings;
+source/manual launches with no network file still default to management off.
+Unsupported platforms, a missing
 NetworkManager installation, or a server without `--network-config` show an
 availability explanation rather than modifying OS networking. These controls
 require a trusted network; there is no separate dashboard login.

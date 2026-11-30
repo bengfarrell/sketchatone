@@ -16,8 +16,10 @@ import type {
   DeviceStatus,
   DeviceStatusData,
   ApplyConfigResult,
+  RescanUsbDevicesResult,
 } from '../types/tablet-events.js';
 import type { MidiPassthroughConnection } from '../models/midi-strummer-config.js';
+import type { TriggerType } from '../models/action-rules.js';
 import type {
   NetworkSettingsData,
   NetworkStatusData,
@@ -104,6 +106,7 @@ export interface StrummerWebSocketClientEvents {
   'midi-input': ServerMidiInputEvent;
   'midi-input-status': ServerMidiInputStatus;
   'midi-devices': ServerMidiDevices;
+  'rescan-usb-devices-result': RescanUsbDevicesResult;
   'action-event': ServerActionEvent;
   'network-settings': NetworkSettingsData;
   'network-status': NetworkStatusData;
@@ -317,6 +320,10 @@ export class StrummerWebSocketClient extends EventEmitter {
    */
   updateConfig(path: string, value: unknown): void {
     this.send({ type: 'update-config', path, value });
+  }
+
+  triggerButton(button: string, trigger: TriggerType): void {
+    this.send({ type: 'trigger-button', button, trigger });
   }
 
   applyConfig(config: unknown, configName: string | null, baseConfig: unknown, requestId: string): void {
@@ -546,6 +553,10 @@ export class StrummerWebSocketClient extends EventEmitter {
     this.send({ type: 'get-midi-devices' });
   }
 
+  rescanUsbDevices(requestId: string): void {
+    this.send({ type: 'rescan-usb-devices', requestId });
+  }
+
   protected setConnectionState(state: ConnectionState): void {
     if (this._connectionState !== state) {
       this._connectionState = state;
@@ -620,6 +631,9 @@ export class StrummerWebSocketClient extends EventEmitter {
             connectedPort: message.connectedPort ?? null,
             currentNotes: message.currentNotes ?? [],
           });
+          break;
+        case 'rescan-usb-devices-result':
+          if (message.data) this.emit<RescanUsbDevicesResult>('rescan-usb-devices-result', message.data);
           break;
         case 'midi-devices':
           // MIDI devices list from server (available and connected devices)

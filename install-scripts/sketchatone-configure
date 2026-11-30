@@ -36,9 +36,9 @@ autostart_menu() {
 ==========================================
 Controls how the sketchatone service is launched at boot.
 
-  1) usb-trigger  Start when a supported tablet is plugged in (recommended
-                  for appliance use — no idle background process).
-  2) always-on    Enable the systemd service so it starts on every boot.
+  1) usb-trigger  Start only when a supported tablet is plugged in.
+                  No dashboard or hotspot recovery while stopped.
+  2) always-on    Start on every boot (fresh-install default).
   3) manual       Disable auto-start. Run `sketchatone` by hand.
   b) Back
 HDR
@@ -117,10 +117,15 @@ network_menu() {
 ==========================================
 The web dashboard's Network panel manages an ordered Wi-Fi list, a fallback
 hotspot, and optional phone USB tethering. Settings are stored separately
-in /etc/sketchatone/network.json and are OFF by default.
+in /etc/sketchatone/network.json. Fresh installs enable Wi-Fi recovery and
+import saved personal/open Wi-Fi networks from NetworkManager.
 
-Requires an existing, running NetworkManager installation. This menu does
-not replace the OS network stack or enable network management.
+If none connect, join Sketchatone (default password: sketchatone) and open
+http://192.168.50.1 when HTTP uses port 80. Change the public default password
+in the dashboard. Existing settings and startup modes are preserved on upgrades.
+
+Requires running NetworkManager, installed by the package. This menu does
+not itself change network settings.
 
 For access without a tablet plugged in, choose always-on in Autostart mode.
 USB tethering requires a data cable and enabling tethering on the phone.

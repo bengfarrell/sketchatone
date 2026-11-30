@@ -182,6 +182,12 @@ export class ActionRulesConfigComponent extends LitElement {
   @state()
   private formGroupButtons: ButtonId[] = [];
 
+  @state()
+  private draggedGroupButton: ButtonId | null = null;
+
+  @state()
+  private groupDropTarget: { button: ButtonId; after: boolean } | null = null;
+
   // Get progression names from config
   private get progressionNames(): string[] {
     return getAllChordProgressionNames(this.chordProgressions);
@@ -467,6 +473,7 @@ export class ActionRulesConfigComponent extends LitElement {
   }
 
   private openAddGroupForm() {
+    this.clearGroupDrag();
     this.formMode = 'add-group';
     this.editingId = null;
     this.formGroupName = '';
@@ -474,6 +481,7 @@ export class ActionRulesConfigComponent extends LitElement {
   }
 
   private openEditGroupForm(group: ButtonGroup) {
+    this.clearGroupDrag();
     this.formMode = 'edit-group';
     this.editingId = group.id;
     this.formGroupName = group.name;
@@ -481,6 +489,7 @@ export class ActionRulesConfigComponent extends LitElement {
   }
 
   public closeForm() {
+    this.clearGroupDrag();
     this.formMode = 'none';
     this.editingId = null;
   }
@@ -504,12 +513,65 @@ export class ActionRulesConfigComponent extends LitElement {
   }
 
   private toggleGroupButton(buttonId: ButtonId) {
+    this.clearGroupDrag();
     const index = this.formGroupButtons.indexOf(buttonId);
     if (index >= 0) {
       this.formGroupButtons = this.formGroupButtons.filter((b) => b !== buttonId);
     } else {
       this.formGroupButtons = [...this.formGroupButtons, buttonId];
     }
+  }
+
+  private moveGroupButton(index: number, direction: -1 | 1) {
+    const buttons = [...this.formGroupButtons];
+    [buttons[index], buttons[index + direction]] = [buttons[index + direction], buttons[index]];
+    this.formGroupButtons = buttons;
+  }
+
+  private clearGroupDrag() {
+    this.draggedGroupButton = null;
+    this.groupDropTarget = null;
+  }
+
+  private startGroupDrag(event: DragEvent, button: ButtonId) {
+    event.stopPropagation();
+    if (!event.dataTransfer) return;
+    this.draggedGroupButton = button;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', button);
+  }
+
+  private groupDropAfter(event: DragEvent) {
+    const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    return event.clientY >= bounds.top + bounds.height / 2;
+  }
+
+  private overGroupButton(event: DragEvent, button: ButtonId) {
+    if (!this.draggedGroupButton) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    this.groupDropTarget = button === this.draggedGroupButton
+      ? null : { button, after: this.groupDropAfter(event) };
+  }
+
+  private leaveGroupButton(event: DragEvent, button: ButtonId) {
+    const row = event.currentTarget as HTMLElement;
+    if (event.relatedTarget instanceof Node && row.contains(event.relatedTarget)) return;
+    if (this.groupDropTarget?.button === button) this.groupDropTarget = null;
+  }
+
+  private dropGroupButton(event: DragEvent, button: ButtonId) {
+    if (!this.draggedGroupButton) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const dragged = this.draggedGroupButton;
+    if (dragged !== button && this.formGroupButtons.includes(dragged) && this.formGroupButtons.includes(button)) {
+      const buttons = this.formGroupButtons.filter(input => input !== dragged);
+      buttons.splice(buttons.indexOf(button) + (this.groupDropAfter(event) ? 1 : 0), 0, dragged);
+      this.formGroupButtons = buttons;
+    }
+    this.clearGroupDrag();
   }
 
   private saveRule() {
@@ -1165,6 +1227,8 @@ export class ActionRulesConfigComponent extends LitElement {
 
           <div class="form-field">
             <${this.tags.label} class=${this.spectrum ? '' : 'sketch-label'}>Buttons (click to toggle)</${this.tags.label}>
+            <p class="group-help">Drag inputs or use Up and Down to change their order, then Save to apply.</p>
+            ${this.formGroupButtons.length > 0 ? this.renderGroupOrder(this.formGroupButtons, true) : nothing}
             <div class="group-buttons">
               ${availableButtons.map((btn) => {
                 const isSelected = this.formGroupButtons.includes(btn);
@@ -1192,13 +1256,43 @@ export class ActionRulesConfigComponent extends LitElement {
     `;
   }
 
-  private renderGroupOrder(buttons: ButtonId[]) {
+  private renderGroupOrder(buttons: ButtonId[], editable = false) {
     return html`
-      <ol class="group-order" aria-label="Input order">
-        ${buttons.map((button, index) => html`
-          <li class="group-member ${this.pressedButtons.has(button) ? 'pressed' : ''}">
+      <ol class="group-order ${editable ? 'editable' : ''}" aria-label="Input order">
+        ${repeat(buttons, button => button, (button, index) => html`
+          <li class="group-member ${this.pressedButtons.has(button) ? 'pressed' : ''}
+              ${editable && this.draggedGroupButton === button ? 'dragging' : ''}
+              ${editable && this.groupDropTarget?.button === button ? this.groupDropTarget.after ? 'drop-after' : 'drop-before' : ''}"
+            @dragover=${editable ? (event: DragEvent) => this.overGroupButton(event, button) : null}
+            @dragleave=${editable ? (event: DragEvent) => this.leaveGroupButton(event, button) : null}
+            @drop=${editable ? (event: DragEvent) => this.dropGroupButton(event, button) : null}>
+            ${editable && buttons.length > 1 ? html`
+              <span class="group-drag-handle" draggable="true" title="Drag ${this.formatButtonLabel(button)} to reorder"
+                aria-hidden="true" @dragstart=${(event: DragEvent) => this.startGroupDrag(event, button)}
+                @dragend=${(event: DragEvent) => { event.stopPropagation(); this.clearGroupDrag(); }}>
+                <svg viewBox="0 0 12 20" width="12" height="20" fill="currentColor">
+                  <circle cx="3" cy="4" r="1.5"></circle><circle cx="9" cy="4" r="1.5"></circle>
+                  <circle cx="3" cy="10" r="1.5"></circle><circle cx="9" cy="10" r="1.5"></circle>
+                  <circle cx="3" cy="16" r="1.5"></circle><circle cx="9" cy="16" r="1.5"></circle>
+                </svg>
+              </span>
+            ` : nothing}
             <span class="group-position" aria-hidden="true">${index + 1}</span>
             <span class="group-member-label">${this.formatButtonLabel(button)}</span>
+            ${editable ? html`
+              <div class="rule-actions">
+                <${this.tags.quietButton} quiet variant="quiet" size=${this.spectrum ? 'l' : 's'}
+                  label="Move ${this.formatButtonLabel(button)} up" aria-label="Move ${this.formatButtonLabel(button)} up"
+                  title="Move up" ?disabled=${index === 0} @click=${() => this.moveGroupButton(index, -1)}>
+                  ${this.spectrum ? html`<sp-icon-chevron-up slot="icon" aria-hidden="true"></sp-icon-chevron-up>` : 'Up'}
+                </${this.tags.quietButton}>
+                <${this.tags.quietButton} quiet variant="quiet" size=${this.spectrum ? 'l' : 's'}
+                  label="Move ${this.formatButtonLabel(button)} down" aria-label="Move ${this.formatButtonLabel(button)} down"
+                  title="Move down" ?disabled=${index === buttons.length - 1} @click=${() => this.moveGroupButton(index, 1)}>
+                  ${this.spectrum ? html`<sp-icon-chevron-down slot="icon" aria-hidden="true"></sp-icon-chevron-down>` : 'Down'}
+                </${this.tags.quietButton}>
+              </div>
+            ` : nothing}
           </li>
         `)}
       </ol>
@@ -1225,8 +1319,8 @@ export class ActionRulesConfigComponent extends LitElement {
           </div>
           <fieldset class="group-input-fieldset" aria-describedby="group-input-help">
             <legend>Inputs <span class="group-help">(${this.formGroupButtons.length} selected)</span></legend>
-            <p class="group-help" id="group-input-help">Select buttons or keys in progression order.</p>
-            ${this.formGroupButtons.length > 0 ? this.renderGroupOrder(this.formGroupButtons) : nothing}
+            <p class="group-help" id="group-input-help">Select buttons or keys. Drag inputs or use Up and Down to change their order, then Save to apply.</p>
+            ${this.formGroupButtons.length > 0 ? this.renderGroupOrder(this.formGroupButtons, true) : nothing}
             <div class="group-buttons group-input-options">
               ${availableButtons.map(button => html`
                 <sp-checkbox class="button-chip" size="l" .checked=${this.formGroupButtons.includes(button)}

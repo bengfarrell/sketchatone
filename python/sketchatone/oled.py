@@ -7,9 +7,12 @@ import ipaddress
 import json
 import logging
 import subprocess
-from dataclasses import dataclass
-from typing import Any, List, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
 
+from sketchatone.models.chord_mode import (
+    chord_mode_prefers_flat, chord_mode_semitones, resolve_chord_mode_entry,
+)
 from sketchatone.models.note import Note
 
 logger = logging.getLogger(__name__)
@@ -42,6 +45,93 @@ def describe_notes(notes: List[Tuple[str, int]], pitch_offset: int = 0) -> str:
     return "Notes: " + " ".join(names)
 
 
+def describe_mode_chord(
+    notes: List[Tuple[str, int]],
+    root: str,
+    entries: List[Any],
+    selected_index: Optional[int] = None,
+    pitch_offset: int = 0,
+) -> Optional[Tuple[Optional[str], str]]:
+    """Match chord entries while preserving their authored display labels."""
+    pitches = {Note.index_of_notation(name) for name, _ in notes}
+    if not pitches:
+        return None
+    inferred = describe_notes(notes).partition(": ")[2].partition("/")[0]
+    matches = []
+    for index, raw_entry in enumerate(entries):
+        entry = resolve_chord_mode_entry(raw_entry)
+        if entry is None:
+            continue
+        root_index = (Note.index_of_notation(root) + chord_mode_semitones(entry)) % 12
+        chord_root = Note.notation_at_index(
+            root_index, chord_mode_prefers_flat(entry, root),
+        )
+        chord = chord_root + entry["chordSuffix"]
+        intervals = Note.chord_intervals[entry["chordSuffix"] or "maj"]
+        expected = {(root_index + interval) % 12 for interval in intervals}
+        if pitches != expected:
+            continue
+        display_label = raw_entry.get("display")
+        sounding_root = Note.notation_at_index(
+            (root_index + pitch_offset) % 12, prefer_flat="b" in chord_root,
+        )
+        label = sounding_root + entry["chordSuffix"]
+        matches.append((index != selected_index, chord != inferred, display_label, label))
+    if not matches:
+        return None
+    match = min(matches, key=lambda candidate: candidate[:2])
+    return match[2], match[3]
+
+
+def display_context(data: Dict[str, Any]) -> Tuple[int, Optional[str], List[Any]]:
+    """Resolve the same first harmonic group and octave control as Perform."""
+    config = data.get("config", {})
+    if not isinstance(config, dict):
+        raise ValueError("Invalid display configuration")
+    strummer = config.get("strummer", {})
+    if not isinstance(strummer, dict):
+        raise ValueError("Invalid strummer configuration")
+    pitch = strummer.get("pitch", {})
+    harmonic = strummer.get("harmonicContext", {})
+    rules = strummer.get("actionRules", {})
+    if not all(isinstance(value, dict) for value in (pitch, harmonic, rules)):
+        raise ValueError("Invalid harmonic display configuration")
+    octave = pitch.get("startingOctave", 4)
+    if type(octave) is not int or not 0 <= octave <= 8:
+        raise ValueError("Invalid octave control value")
+    groups = rules.get("groups", [])
+    group_rules = rules.get("groupRules", [])
+    if (not isinstance(groups, list) or not isinstance(group_rules, list)
+            or not all(isinstance(group, dict) for group in groups)
+            or not all(isinstance(rule, dict) and isinstance(rule.get("action"), dict)
+                       and isinstance(rule.get("groupId"), str)
+                       for rule in group_rules)):
+        raise ValueError("Invalid harmonic group configuration")
+    group_ids = {group.get("id") for group in groups if isinstance(group.get("id"), str)}
+    for rule in group_rules:
+        action = rule["action"]
+        if (rule.get("groupId") not in group_ids
+                or action.get("type") not in ("chord-mode", "chord-progression")):
+            continue
+        if action["type"] == "chord-progression":
+            octave = action.get("octave", octave)
+            if type(octave) is not int or not 0 <= octave <= 8:
+                raise ValueError("Invalid progression octave")
+            break
+        root = harmonic.get("startingRoot", "C")
+        if not isinstance(root, str) or Note.index_of_notation(root) < 0:
+            raise ValueError("Invalid harmonic root")
+        mode = data.get("harmonicContextMode", harmonic.get("startingMode", "major"))
+        modes = strummer.get("chordModes", {})
+        if not isinstance(mode, str) or not isinstance(modes, dict):
+            raise ValueError("Invalid chord mode configuration")
+        entries = modes.get(mode, [])
+        if not isinstance(entries, list):
+            raise ValueError("Invalid chord mode entries")
+        return octave, root, entries
+    return octave, None, []
+
+
 @dataclass
 class OLEDState:
     backend_connected: bool = False
@@ -49,12 +139,22 @@ class OLEDState:
     chord: str = "Chord: --"
     pitch_offset: int = 0
     ip: str = "IP: checking..."
+    octave: int = 4
+    root: Optional[str] = None
+    mode_entries: List[Any] = field(default_factory=list)
+    notes: List[Tuple[str, int]] = field(default_factory=list)
+    selected_index: Optional[int] = None
 
     def disconnect(self) -> None:
         self.backend_connected = False
         self.tablet_connected = False
         self.chord = "Chord: --"
         self.pitch_offset = 0
+        self.octave = 4
+        self.root = None
+        self.mode_entries = []
+        self.notes = []
+        self.selected_index = None
 
     def apply_message(self, message: Any) -> None:
         if not isinstance(message, dict) or not isinstance(message.get("type"), str):
@@ -83,14 +183,54 @@ class OLEDState:
             offset = data.get("pitchOffset", 0) if kind == "config" else self.pitch_offset
             if type(offset) is not int:
                 raise ValueError("Invalid pitch offset")
+            context = display_context(data) if kind == "config" else None
             self.chord = describe_notes(notes, offset)
             self.pitch_offset = offset
+            self.notes = notes
+            if context is not None:
+                if self.mode_entries != context[2] or context[1] is None:
+                    old_entry = new_entry = None
+                    if (context[1] is not None and self.selected_index is not None
+                            and self.selected_index < min(len(self.mode_entries), len(context[2]))):
+                        old_entry = resolve_chord_mode_entry(self.mode_entries[self.selected_index])
+                        new_entry = resolve_chord_mode_entry(context[2][self.selected_index])
+                    if old_entry is not None and new_entry is not None:
+                        old_entry.pop("display")
+                        new_entry.pop("display")
+                    if old_entry is None or new_entry is None or old_entry != new_entry:
+                        self.selected_index = None
+                self.octave, self.root, self.mode_entries = context
+        elif kind == "action-event" and message.get("action") == "set-chord-from-mode":
+            params = message.get("params")
+            if (not isinstance(params, list) or not params or type(params[0]) is not int
+                    or params[0] < 0
+                    or (self.mode_entries and params[0] >= len(self.mode_entries))):
+                raise ValueError("Invalid chord mode selection")
+            self.selected_index = params[0]
 
     def lines(self) -> Tuple[str, ...]:
         if not self.backend_connected:
             return ("Sketchatone", "Backend offline", "Reconnecting...", self.ip)
         tablet = "Tablet: connected" if self.tablet_connected else "Tablet: waiting"
-        return (self.chord, tablet, self.ip)
+        root_index = Note.index_of_notation(self.root) if self.root is not None else 0
+        octave = self.octave + (root_index + self.pitch_offset) // 12
+        context = f"Oct:{octave}"
+        chord = self.chord
+        if self.root is not None:
+            root = Note.notation_at_index(
+                (root_index + self.pitch_offset) % 12, prefer_flat="b" in self.root,
+            )
+            context += f" Root:{root}"
+            mode_chord = describe_mode_chord(
+                self.notes, self.root, self.mode_entries, self.selected_index, self.pitch_offset,
+            )
+            if mode_chord is not None:
+                display_label, name = mode_chord
+                inferred, separator, bass = self.chord.partition(": ")[2].partition("/")
+                if separator and inferred == name:
+                    name += f"/{bass}"
+                chord = f"{display_label}: {name}" if display_label else f"Chord: {name}"
+        return (chord, context, tablet, self.ip)
 
 
 def local_ip_line() -> str:

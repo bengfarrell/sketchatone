@@ -199,7 +199,7 @@ python -m sketchatone.cli.server -c public/configs/default.json
 | `--wss-port` | | int | Secure WebSocket server port with SSL (default without config: 8082) |
 | `--http-port` | | int | HTTP server port for serving webapps (disabled without config) |
 | `--https-port` | | int | HTTPS server port for serving webapps (default without config: 443) |
-| `--network-config` | | path | Separate device networking JSON file (Linux NetworkManager; disabled by default) |
+| `--network-config` | | path | Separate device networking JSON file (Linux NetworkManager; absent files default to disabled for manual launches; fresh Pi packages provision enabled settings) |
 | `--throttle` | `-t` | ms | Event throttle interval in milliseconds (default: 150) |
 | `--poll` | | ms | Poll interval in ms for waiting for a device. If not set, quit if no device found. |
 | `--dev` | | flag | Development mode: run without a tablet device (UI only, no tablet input) |

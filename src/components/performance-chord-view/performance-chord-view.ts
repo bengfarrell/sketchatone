@@ -1,6 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import type { ActionRulesConfigData, ButtonId, GroupAction, GroupRule } from '../../models/action-rules.js';
+import type { ActionRulesConfigData, ButtonId, GroupAction, GroupRule, TriggerType } from '../../models/action-rules.js';
 import { chordModePrefersFlat, chordModeSemitones, resolveChordModeEntry, type ChordModeMap } from '../../models/chord-mode.js';
 import { Note } from '../../models/note.js';
 import type { ServerActionEvent } from '../../utils/strummer-websocket-client.js';
@@ -10,6 +10,8 @@ import '@spectrum-web-components/menu/sp-menu-item.js';
 import '@spectrum-web-components/picker/sp-picker.js';
 import type { ActionMenu } from '@spectrum-web-components/action-menu';
 import type { Picker } from '@spectrum-web-components/picker';
+import type { NumberField } from '@spectrum-web-components/number-field';
+import '@spectrum-web-components/number-field/sp-number-field.js';
 import type { Tabs } from '@spectrum-web-components/tabs';
 import '@spectrum-web-components/tabs/sp-tabs.js';
 import '@spectrum-web-components/tabs/sp-tab.js';
@@ -20,6 +22,15 @@ import '@spectrum-web-components/icons-workflow/icons/sp-icon-view-column.js';
 export interface PerformanceGroupActionChange {
   ruleId: string;
   action: GroupAction;
+}
+
+export type PerformanceControlChange =
+  | { control: 'root' | 'mode'; value: string }
+  | { control: 'pitch-offset'; value: number };
+
+export interface PerformanceButtonTrigger {
+  button: ButtonId;
+  trigger: TriggerType;
 }
 
 @customElement('performance-chord-view')
@@ -51,6 +62,9 @@ export class PerformanceChordView extends LitElement {
 
     h1 { margin: 0; font-size: var(--spectrum-heading-size-s); }
     .root-control { display: flex; align-items: center; gap: var(--spectrum-spacing-100); }
+    .context-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spectrum-spacing-200); }
+    .octave-control { display: flex; align-items: center; gap: var(--spectrum-spacing-75); }
+    .octave-control sp-number-field { width: 72px; min-width: 0; }
     sp-picker { min-width: 0; max-width: 100%; }
 
     /* Intentional performance touch-target exception to Spectrum's large scale. */
@@ -78,7 +92,7 @@ export class PerformanceChordView extends LitElement {
       margin: var(--spectrum-spacing-200) 0 0;
       gap: var(--spectrum-spacing-100);
     }
-    .context > sp-picker { align-self: flex-start; }
+    .context-controls > sp-picker { align-self: flex-start; }
     .chord-modes { gap: var(--spectrum-spacing-100); }
     .mode-pill {
       text-transform: capitalize;
@@ -120,7 +134,16 @@ export class PerformanceChordView extends LitElement {
       text-align: center;
       overflow-wrap: anywhere;
       transition: background 750ms ease, color 750ms ease;
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
     }
+    .cell-item { min-width: 0; }
+    .cell:disabled { cursor: default; }
+    .cell:focus-visible { outline: 2px solid var(--sketch-color-focus); outline-offset: -3px; }
 
     .cell-key {
       position: absolute;
@@ -268,6 +291,75 @@ export class PerformanceChordView extends LitElement {
     this.changeAction(rule, action);
   }
 
+  private get effectiveRoot() {
+    const index = Note.indexOfNotation(this.root);
+    return index < 0 ? this.root : Note.notationAtIndex(
+      ((index + this.pitchOffset) % 12 + 12) % 12, this.root.includes('b'));
+  }
+
+  private get effectiveOctave() {
+    const rule = this.chordRule;
+    const base = rule?.action.type === 'chord-progression' ? rule.action.octave ?? this.octave : this.octave;
+    const rootIndex = rule?.action.type === 'chord-mode' ? Math.max(0, Note.indexOfNotation(this.root)) : 0;
+    return base + Math.floor((rootIndex + this.pitchOffset) / 12);
+  }
+
+  private changeControl(detail: PerformanceControlChange) {
+    if (!this.connected) return;
+    this.dispatchEvent(new CustomEvent<PerformanceControlChange>('performance-control-change', {
+      detail, bubbles: true, composed: true,
+    }));
+  }
+
+  private selectRoot(event: Event) {
+    const picker = event.currentTarget as Picker;
+    const value = picker.value;
+    queueMicrotask(() => { picker.value = this.effectiveRoot; });
+    const index = Note.indexOfNotation(value);
+    if (index < 0 || value === this.effectiveRoot) return;
+    const root = Note.notationAtIndex(((index - this.pitchOffset) % 12 + 12) % 12, value.includes('b'));
+    this.changeControl({ control: 'root', value: root });
+  }
+
+  private selectChordMode(mode: string) {
+    if (mode !== this.modeName && this.chordModes[mode]?.length) {
+      this.changeControl({ control: 'mode', value: mode });
+    }
+  }
+
+  private selectOctave(value: number) {
+    if (!Number.isInteger(value) || value < 0 || value > 8 || value === this.effectiveOctave) return;
+    this.changeControl({ control: 'pitch-offset', value: this.pitchOffset + (value - this.effectiveOctave) * 12 });
+  }
+
+  private triggerButton(rule: GroupRule, button: ButtonId) {
+    if (!this.connected) return;
+    this.dispatchEvent(new CustomEvent<PerformanceButtonTrigger>('performance-button-trigger', {
+      detail: { button, trigger: rule.trigger ?? 'release' }, bubbles: true, composed: true,
+    }));
+  }
+
+  private renderOctaveControl() {
+    return html`
+      <div class="octave-control" role="group" aria-label="Octave">
+        <span id="octave-label">Octave</span>
+        <sp-action-button type="button" label="Lower octave" title="Lower octave"
+          ?disabled=${!this.connected || this.effectiveOctave <= 0}
+          @click=${() => this.selectOctave(this.effectiveOctave - 1)}>-</sp-action-button>
+        <sp-number-field label="Octave" aria-label="Octave" aria-labelledby="octave-label"
+          hide-stepper min="0" max="8" step="1" .value=${this.effectiveOctave} ?disabled=${!this.connected}
+          @change=${(event: Event) => {
+            const field = event.currentTarget as NumberField;
+            this.selectOctave(field.value);
+            queueMicrotask(() => { field.value = this.effectiveOctave; });
+          }}></sp-number-field>
+        <sp-action-button type="button" label="Raise octave" title="Raise octave"
+          ?disabled=${!this.connected || this.effectiveOctave >= 8}
+          @click=${() => this.selectOctave(this.effectiveOctave + 1)}>+</sp-action-button>
+      </div>
+    `;
+  }
+
   private chordLabel(chord: string, octave: number, preferFlat: boolean): string {
     const root = chord.match(/^[A-G][#b]?/)?.[0];
     if (!root || Note.indexOfNotation(root) < 0) return `Invalid chord: ${chord}`;
@@ -296,8 +388,7 @@ export class PerformanceChordView extends LitElement {
     const progressionNames = Object.keys(this.chordProgressions);
     const progression = this.chordProgressions[rule?.action.progression ?? ''] ?? [];
     const rootIndex = Note.indexOfNotation(this.root);
-    const effectiveRoot = rootIndex < 0 ? this.root : Note.notationAtIndex(
-      ((rootIndex + this.pitchOffset) % 12 + 12) % 12, this.root.includes('b'));
+    const effectiveRoot = this.effectiveRoot;
     const rootNames = [...new Set([...Note.sharpNotations, ...Note.flatNotations, effectiveRoot])]
       .sort((a, b) => Note.indexOfNotation(a) - Note.indexOfNotation(b));
 
@@ -359,10 +450,14 @@ export class PerformanceChordView extends LitElement {
             const preferFlat = entry ? chordModePrefersFlat(entry, effectiveRoot) : Boolean(chord?.match(/^[A-G]b/));
             const octave = relative ? this.octave : rule.action.octave ?? this.octave;
             return html`
-              <div role="listitem" class="cell ${this.isActive(rule, button, index) ? 'active' : ''} ${!chord ? 'unassigned' : ''}">
-                <span class="cell-key">${button.slice(button.indexOf(':') + 1)}</span>
-                <span class="cell-degree">${relative ? entry?.display ?? 'Unassigned' : chord ?? 'Unassigned'}</span>
-                <span class="cell-chord">${chord ? this.chordLabel(chord, octave, preferFlat) : 'No chord at this position'}</span>
+              <div role="listitem" class="cell-item">
+                <button type="button" class="cell ${this.isActive(rule, button, index) ? 'active' : ''} ${!chord ? 'unassigned' : ''}"
+                  ?disabled=${!this.connected || !chord}
+                  @click=${() => { if (chord) this.triggerButton(rule, button); }}>
+                  <span class="cell-key">${button.slice(button.indexOf(':') + 1)}</span>
+                  <span class="cell-degree">${relative ? entry?.display ?? 'Unassigned' : chord ?? 'Unassigned'}</span>
+                  <span class="cell-chord">${chord ? this.chordLabel(chord, octave, preferFlat) : 'No chord at this position'}</span>
+                </button>
               </div>
             `;
           })}
@@ -370,22 +465,17 @@ export class PerformanceChordView extends LitElement {
         </div>
         ${group.buttons.length === 0 ? html`<p class="empty">No buttons in this group.</p>` : ''}
         <div class="context">
+          <div class="context-controls">
           ${relative ? html`
             <div class="root-control">
               <span id="root-label">Root</span>
               <sp-picker label="Root" aria-label="Root" aria-labelledby="root-label" .value=${effectiveRoot}
-                title="Design preview only; root changes are not connected yet">
+                ?disabled=${!this.connected} @change=${this.selectRoot}
+                title="Change the harmonic root">
                 ${rootNames.map(root => html`
                   <sp-menu-item value=${root}>${root}</sp-menu-item>
                 `)}
               </sp-picker>
-            </div>
-            <div class="chord-modes" role="group" aria-label="Harmonic chord modes">
-              ${Object.keys(this.chordModes).map(mode => html`
-                <sp-action-button type="button" toggles class="mode-pill ${mode === this.modeName ? 'current' : ''}"
-                  ?selected=${mode === this.modeName} @change=${this.preserveSelection}
-                  title="Design preview only; chord mode changes are not connected yet">${mode}</sp-action-button>
-              `)}
             </div>
           ` : html`
             <sp-picker label="Progression" aria-label="Progression" ?disabled=${!this.connected}
@@ -400,8 +490,24 @@ export class PerformanceChordView extends LitElement {
               `)}
             </sp-picker>
           `}
+            ${this.renderOctaveControl()}
+          </div>
+          ${relative ? html`
+            <div class="chord-modes" role="group" aria-label="Harmonic chord modes">
+              ${Object.keys(this.chordModes).map(mode => html`
+                <sp-action-button type="button" toggles class="mode-pill ${mode === this.modeName ? 'current' : ''}"
+                  ?selected=${mode === this.modeName} @change=${this.preserveSelection}
+                  ?disabled=${!this.connected || !this.chordModes[mode].length}
+                  @click=${() => this.selectChordMode(mode)}
+                  title="Change to ${mode} chords">${mode}</sp-action-button>
+              `)}
+            </div>
+          ` : ''}
         </div>
-      ` : html`<p class="empty">No chord button group configured. Add a chord-mode or chord-progression group rule in the dashboard.</p>`}
+      ` : html`
+        <p class="empty">No chord button group configured. Add a chord-mode or chord-progression group rule in the dashboard.</p>
+        <div class="context"><div class="context-controls">${this.renderOctaveControl()}</div></div>
+      `}
     `;
   }
 }

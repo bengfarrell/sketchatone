@@ -20,6 +20,7 @@ keeping the ``code:<int>`` tablet-button IDs identical to macOS.
 import os
 import threading
 import platform
+import select
 from typing import Callable, Optional, Set, Tuple
 
 
@@ -51,12 +52,25 @@ class KeyboardListener:
         self.running = False
         self.listener = None
         self.system = platform.system()
+        self._linux_stop = threading.Event()
+        self._linux_threads = []
+        self._linux_devices = []
+        self._start_error = None
+        self._lifecycle_lock = threading.RLock()
 
     def start(self) -> None:
-        if not self.enabled:
+        with self._lifecycle_lock:
+            self._start()
+
+    def _start(self) -> None:
+        if not self.enabled or self.running:
             return
+        if self._linux_threads or self.listener is not None:
+            self._stop()
 
         self.running = True
+        self._start_error = None
+        self._linux_stop = threading.Event()
 
         if self.system == "Linux":
             self._start_linux()
@@ -67,103 +81,123 @@ class KeyboardListener:
             self._start_macos()
 
     def stop(self) -> None:
+        with self._lifecycle_lock:
+            self._stop()
+
+    def _stop(self) -> None:
         self.running = False
+        self._linux_stop.set()
+        for thread in self._linux_threads:
+            thread.join(timeout=1)
+            if thread.is_alive():
+                raise RuntimeError('Keyboard reader did not stop; refusing to start duplicate readers')
+        self._linux_threads.clear()
+        self._linux_devices.clear()
 
         if self.listener:
-            try:
-                if hasattr(self.listener, 'stop'):
-                    self.listener.stop()
-                elif hasattr(self.listener, 'close'):
-                    self.listener.close()
-            except Exception:
-                pass
+            self.listener.stop()
+            self.listener.join(timeout=1)
+            if self.listener.is_alive():
+                raise RuntimeError('Keyboard listener did not stop')
+            self.listener = None
+
+    def rescan(self, on_reset: Optional[Callable[[], None]] = None) -> str:
+        with self._lifecycle_lock:
+            if not self.enabled:
+                return 'Keyboard input is disabled.'
+            self.stop()
+            if on_reset:
+                on_reset()
+            self.start()
+            if self._start_error:
+                raise RuntimeError(self._start_error)
+            if self.system == "Linux":
+                return f'Listening on {len(self._linux_devices)} keyboard/numpad device(s).'
+            return 'Global keyboard listener restarted.'
 
     def _start_linux(self) -> None:
         try:
             import evdev
             from evdev import InputDevice, ecodes
 
-            devices = [InputDevice(path) for path in evdev.list_devices()]
-            keyboards = []
-            for device in devices:
-                caps = device.capabilities()
-                if ecodes.EV_KEY in caps:
-                    keys = caps[ecodes.EV_KEY]
-                    if ecodes.KEY_A in keys or ecodes.KEY_1 in keys:
-                        keyboards.append(device)
-
-            if not keyboards:
-                print('[Keyboard] No keyboard devices found')
-                for device in devices:
-                    print(f'  - {device.path}: {device.name}')
-                return
-
+            errors = []
             print('[Keyboard] Note: Requires root/sudo permissions')
-            for keyboard in keyboards:
-                vid_pid = _resolve_usb_vid_pid(keyboard.path)
-                is_tablet = (
-                    vid_pid is not None
-                    and self.tablet_vid_pids
-                    and vid_pid in self.tablet_vid_pids
-                )
-                # Tablet keyboard interfaces are handled by the tablet's
-                # hidraw aux reader so express-key IDs match macOS.
-                # Reading them here too would double-fire.
-                if is_tablet:
-                    print(
-                        f'[Keyboard] Skipping tablet keyboard interface '
-                        f'(handled via aux HID): '
-                        f'{keyboard.name} ({keyboard.path})'
+            for path in evdev.list_devices():
+                device = None
+                retained = False
+                try:
+                    device = InputDevice(path)
+                    keys = device.capabilities().get(ecodes.EV_KEY, [])
+                    if not any(key in keys for key in (ecodes.KEY_A, ecodes.KEY_1, ecodes.KEY_KP1)):
+                        continue
+                    if _resolve_usb_vid_pid(path) in self.tablet_vid_pids:
+                        print(f'[Keyboard] Skipping tablet keyboard interface (handled via aux HID): {path}')
+                        continue
+                    thread = threading.Thread(
+                        target=self._linux_listen_loop,
+                        args=(device, self._linux_stop),
+                        daemon=True,
                     )
-                    continue
-                print(
-                    f'[Keyboard] Listening on (keyboard): '
-                    f'{keyboard.name} ({keyboard.path})'
-                )
-                thread = threading.Thread(
-                    target=self._linux_listen_loop,
-                    args=(keyboard,),
-                    daemon=True,
-                )
-                thread.start()
+                    thread.start()
+                    self._linux_threads.append(thread)
+                    self._linux_devices.append(device)
+                    retained = True
+                    print(f'[Keyboard] Listening on (keyboard): {device.name} ({path})')
+                except OSError as e:
+                    errors.append(f'{path}: {e}')
+                finally:
+                    if device is not None and not retained:
+                        device.close()
+            if errors:
+                raise OSError('; '.join(errors))
+            if not self._linux_devices:
+                print('[Keyboard] No keyboard devices found')
 
         except ImportError:
+            self._start_error = 'evdev is not installed. Install it with: pip install evdev'
             print('[Keyboard] ERROR: evdev not installed')
             print('[Keyboard] Install with: pip install evdev')
         except PermissionError as e:
+            self._start_error = f'Permission denied: {e}'
             print(f'[Keyboard] ERROR: Permission denied - {e}')
             print('[Keyboard] Run with sudo or add user to input group:')
             print('[Keyboard]   sudo usermod -a -G input $USER')
         except Exception as e:
+            self._start_error = str(e)
             print(f'[Keyboard] ERROR: {e}')
 
-    def _linux_listen_loop(self, keyboard) -> None:
+    def _linux_listen_loop(self, keyboard, stop_event: threading.Event) -> None:
         from evdev import categorize, ecodes
 
         try:
-            for event in keyboard.read_loop():
-                if not self.running:
-                    break
-
-                if event.type != ecodes.EV_KEY:
+            while not stop_event.is_set():
+                if not select.select([keyboard], [], [], 0.1)[0]:
                     continue
-
-                key_event = categorize(event)
-
-                keycode = key_event.keycode
-                if isinstance(keycode, list):
-                    keycode = keycode[0] if keycode else ''
-                char = self._normalize_evdev_keycode(keycode)
-                if not char:
+                try:
+                    events = list(keyboard.read())
+                except BlockingIOError:
                     continue
-
-                if key_event.keystate == key_event.key_down:
-                    self.on_key_press(char)
-                elif key_event.keystate == key_event.key_up:
-                    self.on_key_release(char)
+                for event in events:
+                    if stop_event.is_set():
+                        break
+                    if event.type != ecodes.EV_KEY:
+                        continue
+                    key_event = categorize(event)
+                    keycode = key_event.keycode
+                    if isinstance(keycode, list):
+                        keycode = keycode[0] if keycode else ''
+                    char = self._normalize_evdev_keycode(keycode)
+                    if not char:
+                        continue
+                    if key_event.keystate == key_event.key_down:
+                        self.on_key_press(char)
+                    elif key_event.keystate == key_event.key_up:
+                        self.on_key_release(char)
         except Exception as e:
-            if self.running:
+            if not stop_event.is_set():
                 print(f'[Keyboard] Error in listen loop: {e}')
+        finally:
+            keyboard.close()
 
     @staticmethod
     def _normalize_evdev_keycode(keycode: str) -> str:
@@ -174,6 +208,8 @@ class KeyboardListener:
             name = name[4:]
         if name.startswith('kp_'):
             name = name[3:]
+        elif name.startswith('kp'):
+            name = name[2:]
         return name
 
     def _start_macos(self) -> None:
@@ -212,22 +248,24 @@ class KeyboardListener:
             self.listener.start()
 
         except ImportError:
+            self._start_error = 'pynput is not installed. Install it with: pip install pynput'
             print('[Keyboard] ERROR: pynput not installed')
             print('[Keyboard] Install with: pip install pynput')
         except Exception as e:
+            self._start_error = str(e)
             print(f'[Keyboard] ERROR: {e}')
             print('[Keyboard] On macOS, you may need to:')
             print('[Keyboard]   1. Grant Accessibility permissions in System Preferences')
             print('[Keyboard]   2. Or run with sudo')
 
     def update_config(self, enabled: bool) -> None:
-        was_enabled = self.enabled
-        self.enabled = enabled
-
-        if not was_enabled and enabled:
-            self.start()
-        elif was_enabled and not enabled:
-            self.stop()
+        with self._lifecycle_lock:
+            was_enabled = self.enabled
+            self.enabled = enabled
+            if not was_enabled and enabled:
+                self.start()
+            elif was_enabled and not enabled:
+                self.stop()
 
 
 

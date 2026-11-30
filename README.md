@@ -54,12 +54,15 @@ sudo sketchatone-configure --appliance
 ```
 
 It selects always-on startup and offers USB MIDI gadget and boot trimming.
-It uses the Pi's existing OS network connection without asking for Wi-Fi
-credentials or changing network settings. Configure Wi-Fi, hotspot fallback,
-and USB tethering later in the dashboard's Network panel, or supply
-`/etc/sketchatone/network.json` beforehand. An existing network JSON is preserved;
-if enabled, it is applied by the service when it starts.
-The normal install still defaults to networking off and USB-triggered startup.
+Fresh packaged installs already use always-on startup and enable Wi-Fi fallback.
+They import saved autoconnecting personal/open Wi-Fi networks from NetworkManager,
+preferring the active network. If none connect, join **Sketchatone** with the
+public default password **sketchatone**, then open `http://192.168.50.1`
+(when HTTP uses port 80). Change this password in **System > Networking**.
+NetworkManager is installed by the package and enabled during fresh provisioning.
+Existing `/etc/sketchatone/network.json` files and startup modes are preserved on
+upgrades; explicitly disabled networking stays disabled. Configure additional
+Wi-Fi networks and USB tethering in the dashboard.
 Setup changes are confirmed before applying.
 Boot changes require a later reboot. Phone tethering permissions and MIDI output
 selection remain device-specific.
@@ -85,7 +88,8 @@ backend mode; removing the UI leaves the headless service and presets intact.
 
 #### Optional SSD1306 OLED Status Display
 
-A **128x64 SSD1306 I2C OLED** can show the current chord, tablet connection,
+A **128x64 SSD1306 I2C OLED** can show the current chord, octave control,
+harmonic root and configured chord label in chord mode, tablet connection,
 and the Pi's first non-loopback, non-link-local IPv4 address.
 It is a separate, read-only client of the existing backend, not the Kivy UI:
 it does not open the tablet, create MIDI ports, or change presets.
@@ -131,12 +135,31 @@ The backend must already be running with WebSocket access. Direct
 use `--connect` for a different endpoint.
 Do not run the standalone OLED test script at the same time as this client.
 
-The display shows three status rows (no preset filename) and updates at most
+The display shows four status rows (no preset filename) and updates at most
 four times per second, only when content changes;
 long text is truncated to fit. Chords are inferred from the current string notes
 using the shared chord interval definitions, including the live pitch offset.
-Ambiguous pitch sets use a bass-first interpretation; unrecognized sets show
-their notes instead. The IP address refreshes every ten seconds without requiring
+The octave matches the Perform view's Octave control, including transposition
+and any fixed-progression octave override, rather than the lowest spread note.
+For the first configured harmonic group in chord-mode, the top rows look like:
+
+```text
+vi: Am
+Oct:4 Root:C
+Tablet: connected
+IP: 192.168.50.1
+```
+
+Chord labels come directly from each chord-mode entry's `display` field.
+Case, custom text, and notation such as `vi`, `VIm`, or `V/V` are preserved;
+the OLED does not generate numerals or append chord-quality suffixes.
+A missing or blank `display` leaves the plain chord readout without inventing
+a label. Transposition changes the chord and root but keeps the configured label.
+The latest chord-mode selection disambiguates equivalent pitch sets when
+available; otherwise recognition remains bass-first. Inversions are retained
+when they agree with the selected chord. Unmatched sets retain the plain chord
+or notes readout. Outside chord mode, the root/configured label are omitted.
+The IP address refreshes every ten seconds without requiring
 internet access or enabling Sketchatone network management.
 Backend outages clear stale status and show a reconnect message; the client
 automatically reconnects. Hardware/access errors are logged and exit nonzero.
@@ -153,12 +176,16 @@ service without stopping the core backend or removing the shared environment.
 OLED startup is independent of the native UI autostart setting.
 Stopping it clears the OLED; stopping it does not stop the backend.
 
-#### Optional Headless Networking
+#### Headless Networking and Recovery
 
 The Python web server can manage Wi-Fi through Linux NetworkManager. This is
-**off by default** and leaves desktop networking untouched. The packaged webapp
-service uses `/etc/sketchatone/network.json`, separate from musical presets.
-Open the dashboard's **Network** panel to configure and explicitly apply:
+**enabled on fresh packaged Pi installs**; source/manual launches remain opt-in.
+The packaged webapp service uses `/etc/sketchatone/network.json`, separate from
+musical presets. Fresh provisioning creates this private file and imports saved
+autoconnecting WPA/WPA2 personal and open Wi-Fi networks for `wlan0`.
+Unsupported security profiles are reported and not imported; profiles with
+missing saved passwords stop provisioning with an error. Existing OS profiles
+are not edited. Open **System > Networking** to configure and explicitly apply:
 
 - An ordered list of Wi-Fi networks to try, each with a connection timeout.
 - A password-protected fallback hotspot if none connect.
@@ -172,17 +199,34 @@ sudo python3 -m sketchatone.cli.server -c public/configs/default.json \
 ```
 
 NetworkManager must already be installed and running, and the process needs
-permission to manage system connections. It is not installed or enabled
-automatically.
+permission to manage system connections. The Pi package installs NetworkManager
+and enables it when provisioning a fresh install; manual launches must arrange
+these prerequisites themselves.
 
-For networking and dashboard access from boot, even without a tablet, choose
-**always-on** in `sudo sketchatone-configure`. USB-triggered mode only runs the
-manager while the Sketchatone service is running.
+Fresh installs select **always-on** for networking and dashboard access from
+boot, even without a tablet. Upgrades preserve the existing startup mode.
+USB-triggered mode only runs the manager while the Sketchatone service is running.
+To enable recovery on an older installation with no network settings file:
+
+```bash
+sudo systemctl enable --now NetworkManager
+sudo /opt/sketchatone/venv/bin/python -m sketchatone.cli.network_setup
+sudo sketchatone-setup --mode always-on
+sudo systemctl restart sketchatone
+```
+
+Install the networking prerequisites first if missing:
+`sudo apt install network-manager dnsmasq-base wpasupplicant iptables`.
+The setup command never overwrites an
+existing file; enable/configure existing disabled settings in the Network panel.
 
 Network changes can disconnect the browser. Join the selected Wi-Fi network or
 the fallback hotspot and reopen the Pi's address. The default fallback address is
 `http://192.168.50.1` when HTTP uses port 80. Hotspot mode stays available until
 an explicit apply/retry; it does not periodically evict connected users to scan.
+The fresh-install SSID/password are **Sketchatone / sketchatone**. This password
+is public, not a private credential: replace it before using untrusted networks.
+With no saved networks, the hotspot is started immediately.
 
 USB tethering uses a **data-capable cable from the Pi's USB-A host port to the
 phone**, not the Pi's USB MIDI gadget port. Enable USB tethering on Android, or

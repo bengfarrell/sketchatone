@@ -661,7 +661,14 @@ Sketchatone serves application files without intercepting operating-system conne
 Networking is not a `server` or musical-preset property. The Python web server
 reads it only when started with `--network-config PATH`; the packaged webapp
 service uses `/etc/sketchatone/network.json`. The file may initially be absent:
-management defaults to off until settings are explicitly saved.
+source/manual launches default to management off when it is absent. Fresh Pi
+package installs create it with management enabled, import saved autoconnecting
+WPA/WPA2 personal/open Wi-Fi networks, and select always-on startup. The active
+network is first, followed by descending NetworkManager autoconnect priority.
+The fallback defaults are SSID **Sketchatone**, public password **sketchatone**,
+and address `192.168.50.1/24`. Change the password in **System > Networking**.
+An empty list starts the hotspot immediately. Upgrades preserve existing files
+and startup choices, including disabled management.
 
 Example device configuration:
 
@@ -711,8 +718,9 @@ Ethernet interfaces, not the Pi's USB MIDI gadget. Phone permissions and tetheri
 must be enabled on the phone. It does not guarantee dashboard reachability from
 every phone model.
 
-Linux NetworkManager must already be installed and running. Only Sketchatone's
-own connection profiles are created/updated. Explicitly connecting the selected
+Linux NetworkManager must be installed and running. The Pi package installs it
+and enables it during fresh provisioning; manual launches must arrange it.
+Only Sketchatone's own connection profiles are created/updated. Explicitly connecting the selected
 Wi-Fi interface can replace its current connection, so use a dedicated appliance
 and keep a recovery route. Management off means no new connection attempts;
 it does not uninstall or disable the operating system's network stack.
@@ -729,5 +737,6 @@ file. Browser responses redact passwords and report `passwordSet` instead.
 Omitting a password preserves the stored credential for that network's stable
 `id`; changing the `id` creates a distinct saved-network entry. The fallback
 hotspot must have a valid password. Set a known hotspot password before relying
-on it for headless recovery. Musical preset save/load/import/export never
+on it for headless recovery; replace the public fresh-install password before
+using untrusted networks. Musical preset save/load/import/export never
 contains this device configuration.

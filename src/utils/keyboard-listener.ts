@@ -18,7 +18,10 @@ export class KeyboardListener {
   private enabled: boolean;
   private onKeyPress: (key: string) => void;
   private onKeyRelease: (key: string) => void;
-  private listener: any = null;
+  private listener: import('@futpib/node-global-key-listener').GlobalKeyboardListener | null = null;
+  private starting: Promise<boolean> | null = null;
+  private generation = 0;
+  private startError = '';
 
   constructor(options: KeyboardListenerOptions) {
     this.enabled = options.enabled;
@@ -26,54 +29,61 @@ export class KeyboardListener {
     this.onKeyRelease = options.onKeyRelease;
   }
 
-  start(): void {
-    if (!this.enabled) {
-      return;
-    }
-
-    import('@futpib/node-global-key-listener')
-      .then(({ GlobalKeyboardListener }) => {
-        this.listener = new GlobalKeyboardListener();
-
+  start(): Promise<boolean> {
+    if (!this.enabled) return Promise.resolve(false);
+    if (this.starting) return this.starting;
+    if (this.listener) return Promise.resolve(true);
+    const generation = this.generation;
+    this.startError = '';
+    this.starting = (async () => {
+      try {
+        const { GlobalKeyboardListener } = await import('@futpib/node-global-key-listener');
+        if (generation !== this.generation || !this.enabled) return false;
+        const listener = new GlobalKeyboardListener();
+        this.listener = listener;
         console.log('[Keyboard] Starting global keyboard listener');
         console.log('[Keyboard] Note: May require root/sudo or accessibility permissions');
-
-        this.listener.addListener((e: any) => {
+        await listener.addListener(e => {
+          if (!e.name || this.listener !== listener || generation !== this.generation) return;
           const key = this.normalizeKeyName(e.name);
           if (!key) return;
-          if (e.state === 'DOWN') {
-            this.onKeyPress(key);
-          } else if (e.state === 'UP') {
-            this.onKeyRelease(key);
-          }
+          if (e.state === 'DOWN') this.onKeyPress(key);
+          else if (e.state === 'UP') this.onKeyRelease(key);
         });
-      })
-      .catch((error: any) => {
-        if (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'MODULE_NOT_FOUND') {
-          console.log('[Keyboard] ERROR: @futpib/node-global-key-listener not installed');
-          console.log('[Keyboard] Install with: npm install @futpib/node-global-key-listener');
-          console.log('[Keyboard] Note: Requires root/sudo or accessibility permissions');
-        } else if (error.message?.includes('Permission denied')) {
-          console.log('[Keyboard] ERROR: Permission denied');
-          console.log('[Keyboard] On Linux, run with sudo or add user to input group:');
-          console.log('[Keyboard]   sudo usermod -a -G input $USER');
-          console.log('[Keyboard] On macOS, grant Accessibility permissions or run with sudo');
-        } else {
-          console.log(`[Keyboard] ERROR: ${error.message || error}`);
+        return generation === this.generation;
+      } catch (error) {
+        if (generation === this.generation) {
+          this.startError = error instanceof Error ? error.message : String(error);
+          console.error(`[Keyboard] ERROR: ${this.startError}`);
+          try {
+            this.stop();
+          } catch (cleanupError) {
+            this.startError += ` Cleanup failed: ${String(cleanupError)}`;
+            console.error(`[Keyboard] ${this.startError}`);
+          }
         }
-      });
+        return false;
+      } finally {
+        if (generation === this.generation) this.starting = null;
+      }
+    })();
+    return this.starting;
   }
 
   stop(): void {
-    if (this.listener) {
-      try {
-        this.listener.removeAllListeners?.();
-        this.listener.kill?.();
-        this.listener = null;
-      } catch (error) {
-        // Ignore errors during cleanup
-      }
-    }
+    this.generation++;
+    this.starting = null;
+    const listener = this.listener;
+    listener?.kill();
+    this.listener = null;
+  }
+
+  async rescan(onReset: () => void): Promise<string> {
+    if (!this.enabled) return 'Keyboard input is disabled.';
+    this.stop();
+    onReset();
+    if (!await this.start()) throw new Error(this.startError || 'Keyboard listener failed to restart.');
+    return 'Global keyboard listener restarted.';
   }
 
   /**

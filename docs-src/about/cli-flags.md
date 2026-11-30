@@ -29,7 +29,7 @@ The main WebSocket server that reads from the tablet and streams events to clien
 | `--wss-port` | | int | ✓ | — | Secure WebSocket port (WSS with SSL) |
 | `--http-port` | | int | ✓ | ✓ | HTTP server port for serving the web dashboard |
 | `--https-port` | | int | ✓ | — | HTTPS server port for serving the web dashboard |
-| `--network-config` | | path | ✓ | — | Separate device networking JSON file; management is disabled by default and requires Linux NetworkManager |
+| `--network-config` | | path | ✓ | — | Separate device networking JSON file; absent files default to disabled for manual launches; fresh Pi packages provision enabled settings |
 | `--no-http` | | flag | ✓ | — | Disable HTTP server regardless of config (used internally by the Kivy bridge) |
 | `--no-https` | | flag | ✓ | — | Disable HTTPS server regardless of config (used internally by the Kivy bridge) |
 | `--throttle` | `-t` | ms | ✓ | ✓ | Event throttle interval in milliseconds (default: 150) |

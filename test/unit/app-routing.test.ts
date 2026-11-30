@@ -10,7 +10,7 @@ import type { Picker } from '@spectrum-web-components/picker';
 import type { StrumVisualizer } from '../../src/components/strum-visualizers/strum-visualizer.js';
 import type { TabletVisualizer } from '../../src/components/tablet-visualizer/tablet-visualizer.js';
 import type { StrumEventsDisplay } from '../../src/components/strum-visualizers/strum-events-display.js';
-import type { CombinedEventData } from '../../src/types/tablet-events.js';
+import type { CombinedEventData, ServerConfigData } from '../../src/types/tablet-events.js';
 import type { ActionRulesConfigComponent } from '../../src/components/action-rules-config/action-rules-config.js';
 import { NumberField } from '@spectrum-web-components/number-field';
 import type { Textfield } from '@spectrum-web-components/textfield';
@@ -54,6 +54,51 @@ async function mount(path: string) {
 }
 
 describe('app routes', () => {
+  it('rescans from System and identifies mock hardware feedback', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    const rescan = vi.spyOn(MockStrummerClient.prototype, 'rescanUsbDevices');
+    const { dashboard } = await mount('/system?mock=1');
+    const button = dashboard.shadowRoot!.querySelector<HTMLButtonElement>('.rescan-usb-devices')!;
+    expect(button.disabled).toBe(false);
+    button.click();
+    await Promise.resolve();
+    await dashboard.updateComplete;
+    expect(rescan).toHaveBeenCalledOnce();
+    expect(dashboard.shadowRoot!.querySelector('.usb-rescan-status')?.textContent).toContain('no USB hardware was scanned');
+    expect(button.disabled).toBe(false);
+  });
+
+  it('disables repeat rescans and displays partial failure, timeout, and disconnect outcomes', async () => {
+    const rescan = vi.spyOn(MockStrummerClient.prototype, 'rescanUsbDevices').mockImplementation(() => {});
+    const { dashboard } = await mount('/system?mock=1');
+    const button = dashboard.shadowRoot!.querySelector<HTMLButtonElement>('.rescan-usb-devices')!;
+    const mock = Reflect.get(dashboard, 'client') as MockStrummerClient;
+    button.click();
+    await dashboard.updateComplete;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain('Rescanning');
+    mock.emit('rescan-usb-devices-result', { requestId: 'unrelated', success: true, message: 'Wrong request' });
+    await dashboard.updateComplete;
+    expect(button.disabled).toBe(true);
+    mock.emit('rescan-usb-devices-result', {
+      requestId: rescan.mock.lastCall![0], success: false, message: 'Keyboard: Permission denied. MIDI: List refreshed.',
+    });
+    await dashboard.updateComplete;
+    expect(button.disabled).toBe(false);
+    expect(dashboard.shadowRoot!.querySelector('.usb-rescan-status')?.textContent).toContain('Permission denied');
+    vi.useFakeTimers();
+    button.click();
+    await vi.advanceTimersByTimeAsync(15000);
+    await dashboard.updateComplete;
+    expect(button.disabled).toBe(false);
+    expect(dashboard.shadowRoot!.querySelector('.usb-rescan-status')?.textContent).toContain('timed out');
+    button.click();
+    mock.disconnect();
+    await dashboard.updateComplete;
+    expect(button.disabled).toBe(true);
+    expect(dashboard.shadowRoot!.querySelector('.usb-rescan-status')?.textContent).toContain('Connection lost');
+  });
+
   it.each([false, true])('follows the system theme by default (dark: %s) and tracks changes', async dark => {
     systemTheme.matches = dark;
     const { dashboard } = await mount('/perform?mock=1');
@@ -1261,6 +1306,56 @@ describe('app routes', () => {
     expect(chordView.shadowRoot!.querySelectorAll('.cell')).toHaveLength(9);
     expect([...chordView.shadowRoot!.querySelectorAll('.cell-degree')].map(cell => cell.textContent))
       .toEqual(['Am', 'F', 'C', 'G', 'Am', 'F', 'C', 'G', 'Am']);
+  });
+
+  it('connects Perform clicks, root, mode, progression and octave controls to the system', async () => {
+    const trigger = vi.spyOn(MockStrummerClient.prototype, 'triggerButton');
+    const update = vi.spyOn(MockStrummerClient.prototype, 'updateConfig');
+    const { dashboard } = await mount('/perform?mock=1');
+    const view = dashboard.shadowRoot!.querySelector('performance-chord-view')!;
+    await view.updateComplete;
+    const root = view.shadowRoot!;
+    const settle = async () => {
+      await dashboard.updateComplete;
+      await view.updateComplete;
+    };
+    const pick = async (label: string, value: string) => {
+      const picker = root.querySelector<Picker>(`[aria-label="${label}"]`)!;
+      picker.value = value;
+      picker.dispatchEvent(new Event('change'));
+      await settle();
+    };
+    root.querySelectorAll<HTMLButtonElement>('button.cell')[4].click();
+    await settle();
+    expect(trigger).toHaveBeenLastCalledWith('key:5', 'press');
+    expect(view.activeAction).toMatchObject({ action: 'set-chord-from-mode', params: [4], button: 'key:5' });
+    const current = () => Reflect.get(dashboard, 'strummerConfig') as ServerConfigData;
+    const expectNotes = (notes: string[]) => {
+      expect(current().notes.map(note => note.notation)).toEqual([...notes, ...notes, ...notes]);
+    };
+    expectNotes(['C', 'E', 'G']);
+    await pick('Root', 'G');
+    expect(update).toHaveBeenLastCalledWith('strummer.harmonicContext', { startingRoot: 'G', startingMode: 'major' });
+    expect(view.root).toBe('G');
+    expectNotes(['G', 'B', 'D']);
+    [...root.querySelectorAll<HTMLElement>('.mode-pill')].find(button => button.textContent === 'minor')!.click();
+    await settle();
+    expect(view.modeName).toBe('minor');
+    expectNotes(['G', 'A#', 'D']);
+    root.querySelector<HTMLElement>('[label="Raise octave"]')!.click();
+    await settle();
+    expect(update).toHaveBeenLastCalledWith('strummer.pitch', { startingOctave: 4, startingOffset: 12 });
+    expect(current().pitchOffset).toBe(12);
+    expect(root.querySelector<NumberField>('sp-number-field')!.value).toBe(5);
+    root.querySelector<HTMLElement>('[label="Lower octave"]')!.click();
+    await settle();
+    expect(current().pitchOffset).toBe(0);
+    view.shadowRoot!.querySelector<Tab>('sp-tab[value="progressions"]')!.click();
+    await settle();
+    await pick('Progression', 'c-major-basic');
+    expect(view.actionRules!.groupRules[0].action.progression).toBe('c-major-basic');
+    expectNotes(['C', 'E', 'G']);
+    expect(trigger).toHaveBeenLastCalledWith('key:5', 'press');
   });
 
   it('keeps fixed progression action highlights independent of the original chord-mode panel', async () => {

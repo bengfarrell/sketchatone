@@ -526,6 +526,24 @@ test('new route editors render Spectrum controls instead of legacy or native con
   }
 });
 
+test('System USB rescan works across tabs without overflowing mobile layouts', async ({ page }) => {
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 568 });
+    await page.goto('/system?mock=1');
+    for (const tab of ['MIDI', 'Networking', 'Diagnostics']) {
+      await selectView(page.locator('.performance-system-tabs'), tab);
+      const button = page.getByRole('button', { name: 'Rescan USB Devices', exact: true });
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      await button.click();
+      await expect(page.locator('.usb-rescan-status')).toContainText('no USB hardware was scanned');
+      await expect(button).toBeEnabled();
+      await expect(page.locator('.performance-footer')).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
+});
+
 test('Spectrum networking confirmation keeps edits local until Apply is confirmed', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto('/system?mock=1');
@@ -588,23 +606,74 @@ test('Groups uses compact checkboxes and preserves selection order, edits and dr
     await expect(third).not.toBeChecked();
     await third.check();
     await expect(groups.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3']);
+    await expect(groups.getByRole('button', { name: 'Move Key 1 up', exact: true })).toBeDisabled();
+    await expect(groups.getByRole('button', { name: 'Move Key 3 down', exact: true })).toBeDisabled();
+    await groups.getByRole('button', { name: 'Move Key 3 up', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 3', 'Key 1']);
+    await groups.getByRole('button', { name: 'Move Key 3 down', exact: true }).click();
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3']);
     await expect(groups.locator('.group-input-options')).toHaveCSS('column-gap', '24px');
     for (const checkbox of await groups.locator('sp-checkbox').all()) {
       expect((await checkbox.boundingBox())!.height).toBeGreaterThanOrEqual(48);
     }
-    if (width >= 390) await expect(groups.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
+    await groups.getByRole('button', { name: 'Save', exact: true }).scrollIntoViewIfNeeded();
+    await expect(groups.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
     await groups.getByRole('button', { name: 'Save', exact: true }).click();
     const summary = groups.locator('.group-summary').filter({ hasText: name });
     await expect(summary.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3']);
     await expect(summary.locator('.group-summary-heading .group-help')).toHaveText('2 inputs');
     await summary.getByRole('button', { name: `Edit ${name}`, exact: true }).click();
+    await groups.getByRole('button', { name: 'Move Key 3 up', exact: true }).click();
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 3', 'Key 1']);
+    await groups.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(summary.locator('.group-member-label')).toHaveText(['Key 3', 'Key 1']);
+    await summary.getByRole('button', { name: `Edit ${name}`, exact: true }).click();
+    await groups.getByRole('button', { name: 'Move Key 3 down', exact: true }).click();
     await groups.getByRole('checkbox', { name: 'Key 1', exact: true }).uncheck();
     await groups.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(summary.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3']);
+    await expect(summary.locator('.group-member-label')).toHaveText(['Key 3', 'Key 1']);
     expect(await groups.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
     expect(await page.locator('.performance-actions-content').evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
     await expect(navigation).toBeInViewport();
     await expect(page.locator('.performance-footer')).toBeInViewport();
+  }
+});
+
+test('Groups supports drag and drop alongside arrows and saved drafts', async ({ page }) => {
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/actions?mock=1');
+    await selectView(page.locator('.performance-actions-tabs'), 'Groups');
+    const groups = page.locator('#groups-config');
+    await page.getByRole('button', { name: 'Add Group', exact: true }).click();
+    await groups.getByRole('textbox', { name: 'Group Name', exact: true }).fill('Drag group');
+    for (const key of [1, 2, 3]) await groups.getByRole('checkbox', { name: `Key ${key}`, exact: true }).check();
+    const row = (key: number) => groups.locator('.group-member').filter({
+      has: page.locator('.group-member-label', { hasText: `Key ${key}` }),
+    });
+    await groups.getByTitle('Drag Key 1 to reorder', { exact: true }).dragTo(row(3),
+      { targetPosition: { x: 20, y: 55 } });
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 2', 'Key 3', 'Key 1']);
+    await groups.getByTitle('Drag Key 1 to reorder', { exact: true }).dragTo(row(2),
+      { targetPosition: { x: 20, y: 4 } });
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 1', 'Key 2', 'Key 3']);
+    await groups.getByTitle('Drag Key 3 to reorder', { exact: true }).dragTo(row(1),
+      { targetPosition: { x: 20, y: 4 } });
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 3', 'Key 1', 'Key 2']);
+    await groups.getByRole('button', { name: 'Move Key 3 down', exact: true }).click();
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3', 'Key 2']);
+    await groups.getByRole('button', { name: 'Save', exact: true }).click();
+    const summary = groups.locator('.group-summary').filter({ hasText: 'Drag group' });
+    await expect(summary.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3', 'Key 2']);
+    await expect(summary.locator('[draggable="true"]')).toHaveCount(0);
+    await summary.getByRole('button', { name: 'Edit Drag group', exact: true }).click();
+    await groups.getByTitle('Drag Key 2 to reorder', { exact: true }).dragTo(row(1),
+      { targetPosition: { x: 20, y: 4 } });
+    await expect(groups.locator('.group-member-label')).toHaveText(['Key 2', 'Key 1', 'Key 3']);
+    await groups.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(summary.locator('.group-member-label')).toHaveText(['Key 1', 'Key 3', 'Key 2']);
+    expect(await groups.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   }
 });
 
@@ -1405,6 +1474,47 @@ test('Spectrum progression picker waits for authoritative config and leaves the 
   await expect(page.locator('chord-mode-performance')).toHaveCount(1);
   await expect(page.locator('performance-chord-view, sp-theme.performance-theme')).toHaveCount(0);
   expect(await page.locator('dashboard-panel').count()).toBeGreaterThan(1);
+});
+
+test('Perform clicks, root, chord modes, progressions and octave controls update the system', async ({ page }) => {
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/perform?mock=1');
+    const view = page.locator('performance-chord-view');
+    const tonic = view.locator('button.cell').nth(4);
+    await tonic.focus();
+    await page.keyboard.press('Enter');
+    await expect(tonic).toHaveClass(/active/);
+    await pick(view.locator('sp-picker[aria-label="Root"]'), 'G');
+    await expect(tonic.locator('.cell-chord')).toHaveText('G (oct 4)');
+    await view.getByRole('button', { name: 'minor', exact: true }).click();
+    await expect(tonic.locator('.cell-chord')).toHaveText('Gm (oct 4)');
+    await expect(view.getByRole('button', { name: 'minor', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const octave = view.locator('sp-number-field');
+    await expect.poll(() => octave.evaluate((field: HTMLElement & { value: number }) => field.value)).toBe(4);
+    await view.getByRole('button', { name: 'Raise octave', exact: true }).click();
+    await expect(tonic.locator('.cell-chord')).toHaveText('Gm (oct 5)');
+    await expect.poll(() => octave.evaluate((field: HTMLElement & { value: number }) => field.value)).toBe(5);
+    await view.getByRole('button', { name: 'Lower octave', exact: true }).click();
+    await expect(tonic.locator('.cell-chord')).toHaveText('Gm (oct 4)');
+    await octave.getByRole('textbox').fill('8');
+    await octave.getByRole('textbox').press('Tab');
+    await expect.poll(() => octave.evaluate((field: HTMLElement & { value: number }) => field.value)).toBe(8);
+    await expect(view.getByRole('button', { name: 'Raise octave', exact: true })).toBeDisabled();
+    await octave.getByRole('textbox').fill('0');
+    await octave.getByRole('textbox').press('Tab');
+    await expect.poll(() => octave.evaluate((field: HTMLElement & { value: number }) => field.value)).toBe(0);
+    await expect(view.getByRole('button', { name: 'Lower octave', exact: true })).toBeDisabled();
+    await octave.getByRole('textbox').fill('4');
+    await octave.getByRole('textbox').press('Tab');
+    await selectChordMode(view, 'Progressions');
+    await pick(view.locator('sp-picker[aria-label="Progression"]'), 'c-major-basic');
+    await expect(tonic.locator('.cell-chord')).toHaveText('C (oct 4)');
+    await expect(tonic).toHaveClass(/active/);
+    await view.locator('button.cell').nth(1).click();
+    await expect(view.locator('button.cell').nth(1)).toHaveClass(/active/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
 });
 
 test('only chord mappings scroll while every performance control remains fixed', async ({ page }) => {

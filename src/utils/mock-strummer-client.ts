@@ -10,12 +10,14 @@ import {
   StrummerWebSocketClient,
   type ServerMidiDevices,
   type ServerMidiInputStatus,
+  type ServerActionEvent,
 } from './strummer-websocket-client.js';
 import type {
   CombinedEventData,
   DeviceStatusData,
   ServerConfigData,
   StrumEventData,
+  RescanUsbDevicesResult,
 } from '../types/tablet-events.js';
 import type {
   NetworkSettingsData,
@@ -26,6 +28,11 @@ import type {
 } from '../types/network-settings.js';
 import { configFingerprint, configValidationTemplate, validateCompleteConfig } from './config-validation.js';
 import type { ChordModeMap } from '../models/chord-mode.js';
+import type { StrummerConfigData } from '../models/strummer-config.js';
+import { ActionRulesConfig, type TriggerType } from '../models/action-rules.js';
+import { Actions } from '../core/actions.js';
+import { Strummer } from '../core/strummer.js';
+import { Note } from '../models/note.js';
 
 const MOCK_NOTES = [
   { notation: 'E', octave: 2, midiNote: 40 },
@@ -182,12 +189,60 @@ export class MockStrummerClient extends StrummerWebSocketClient {
   private mockNetwork: MockStoredNetworkConfig = buildMockNetworkConfig();
   private mockNetworkRevision = 1;
   private mockConfig: ServerConfigData = buildMockConfig();
+  private mockStrummer = new Strummer();
+  private mockActions = new Actions({}, this.mockStrummer);
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private startTime = 0;
   private lastStrumTime = 0;
 
   constructor() {
     super({ autoReconnect: false });
+    this.mockStrummer.notes = MOCK_NOTES.map(note => Note.parseNotation(`${note.notation}${note.octave}`));
+    this.syncMockActions();
+    this.mockActions.on<ServerActionEvent>('action_executed', event => this.emit('action-event', event));
+    this.mockActions.on('config_changed', () => {
+      this.mockConfig = {
+        ...this.mockConfig,
+        pitchOffset: this.mockActions.getPitchOffset(),
+        harmonicContextMode: this.mockActions.getHarmonicContext().mode,
+      };
+      this.emit<ServerConfigData>('config', this.mockConfig);
+    });
+    this.mockStrummer.on('notes_changed', () => {
+      const notes = this.mockStrummer.notes.map(({ notation, octave }) => ({ notation, octave }));
+      this.mockConfig = { ...this.mockConfig, notes };
+      this.emit('notes-changed', { notes });
+    });
+  }
+
+  private syncMockActions(path?: string) {
+    const strummer = this.mockConfig.config!.strummer as StrummerConfigData;
+    this.mockActions.setConfig({
+      lowerSpread: strummer.strumming?.lowerNoteSpread ?? 0,
+      upperSpread: strummer.strumming?.upperNoteSpread ?? 0,
+    });
+    if (!path || path === 'strummer.actionRules') this.mockActions.setActionRulesConfig(new ActionRulesConfig(strummer.actionRules));
+    if (!path || path === 'strummer.chordModes') this.mockActions.setChordModes(strummer.chordModes ?? {});
+    if (!path || path === 'strummer.chordProgressions') this.mockActions.setChordProgressions(strummer.chordProgressions ?? {});
+    if (!path || path === 'strummer.pitch') this.mockActions.setPitchStartingConfig(strummer.pitch ?? {});
+    if (!path || path === 'strummer.harmonicContext') this.mockActions.setHarmonicContextStartingConfig(strummer.harmonicContext ?? {});
+    this.mockConfig = {
+      ...this.mockConfig,
+      pitchOffset: this.mockActions.getPitchOffset(),
+      harmonicContextMode: this.mockActions.getHarmonicContext().mode,
+    };
+  }
+
+  override triggerButton(button: string, trigger: TriggerType): void {
+    if (!this.isConnected) return;
+    const rules = this.mockActions.getActionRulesConfig()!;
+    const configured = rules.groups.flatMap(group => group.buttons).find(input => input === button)
+      ?? rules.rules.find(rule => rule.button === button)?.button;
+    if (!configured || !rules.getRuleForButtonEvent(configured, trigger)) {
+      this.emit('error', new Error('Invalid or unconfigured button trigger'));
+      return;
+    }
+    this.mockActions.handleButtonEvent(configured, trigger);
   }
 
   override applyConfig(config: unknown, configName: string | null, baseConfig: unknown, requestId: string): void {
@@ -199,6 +254,7 @@ export class MockStrummerClient extends StrummerWebSocketClient {
       return;
     }
     this.mockConfig = { ...this.mockConfig, config: JSON.parse(JSON.stringify(config)) };
+    this.syncMockActions();
     this.emit('config', this.mockConfig);
     this.emit('apply-config-result', { requestId, success: true, message: 'Mock configuration applied (preview only; not saved to disk).' });
   }
@@ -223,6 +279,21 @@ export class MockStrummerClient extends StrummerWebSocketClient {
 
   override requestNetworkSettings(): void {
     queueMicrotask(() => this.emit<NetworkSettingsData>('network-settings', this.mockNetworkSettings()));
+  }
+
+  override requestMidiDevices(): void {
+    queueMicrotask(() => this.emit<ServerMidiDevices>('midi-devices', {
+      inputPorts: [{ id: 0, name: 'Mock MIDI In' }],
+      outputPorts: [{ id: 0, name: 'Mock MIDI Out' }],
+      currentInputPorts: [], currentOutputPort: null, passthroughConnections: [],
+    }));
+  }
+
+  override rescanUsbDevices(requestId: string): void {
+    this.requestMidiDevices();
+    queueMicrotask(() => this.emit<RescanUsbDevicesResult>('rescan-usb-devices-result', {
+      requestId, success: true, message: 'Mock preview: no USB hardware was scanned. Mock MIDI list refreshed.',
+    }));
   }
 
   override requestNetworkStatus(): void {
@@ -321,6 +392,7 @@ export class MockStrummerClient extends StrummerWebSocketClient {
     }
     node[segments[segments.length - 1]] = value;
     this.mockConfig = { ...this.mockConfig, config: root, isSavedState: false };
+    this.syncMockActions(path);
     this.emit<ServerConfigData>('config', this.mockConfig);
   }
 
@@ -344,7 +416,10 @@ export class MockStrummerClient extends StrummerWebSocketClient {
       this.lastStrumTime = now;
       const strum: StrumEventData = {
         type: 'strum',
-        notes: MOCK_NOTES.map((n) => ({ note: n, velocity: Math.round(40 + pressure * 80) })),
+        notes: this.mockStrummer.notes.map(note => ({
+          note: { ...note, midiNote: (note.octave + 1) * 12 + Note.indexOfNotation(note.notation) },
+          velocity: Math.round(40 + pressure * 80),
+        })),
         velocity: Math.round(40 + pressure * 80),
         timestamp: event.timestamp,
       };

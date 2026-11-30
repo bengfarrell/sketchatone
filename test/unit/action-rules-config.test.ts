@@ -285,6 +285,170 @@ describe('ActionRulesConfigComponent.getAvailableButtons', () => {
       expect(config.groups[0]).toEqual({ id: 'existing', name: 'Existing', buttons: ['key:a'] });
     });
 
+    it.each([true, false])('reorders group inputs as a draft and saves chord positions (spectrum=%s)', async spectrum => {
+      const original: ButtonId[] = ['button:primary', 'key:a', 'code:66049'];
+      const config = new ActionRulesConfig({
+        groups: [{ id: 'existing', name: 'Existing', buttons: original }],
+        groupRules: [{ id: 'chords', groupId: 'existing', trigger: 'press',
+          action: { type: 'chord-progression', progression: 'custom', octave: 0 } }],
+      });
+      const component = await mount(config, spectrum);
+      component.hasPrimaryButton = false;
+      component.buttonLabels = { 'key:a': 'Pedal' };
+      await component.updateComplete;
+      const root = component.shadowRoot!;
+      const change = vi.fn();
+      component.addEventListener('config-change', change);
+      const edit = async () => {
+        root.querySelector<HTMLElement>(spectrum ? '[label="Edit Existing"]' : '[aria-label="Edit"]')!.click();
+        await component.updateComplete;
+      };
+      const move = async (label: string) => {
+        root.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click();
+        await component.updateComplete;
+      };
+      const labels = () => [...root.querySelectorAll('.group-order .group-member-label')].map(element => element.textContent);
+      await edit();
+      expect(root.querySelector('[aria-label="Move Stylus Primary up"]')?.hasAttribute('disabled')).toBe(true);
+      expect(root.querySelector('[aria-label="Move code:66049 down"]')?.hasAttribute('disabled')).toBe(true);
+      await move('Move Pedal up');
+      expect(labels()).toEqual(['Pedal', 'Stylus Primary', 'code:66049']);
+      await move('Move Stylus Primary down');
+      expect(labels()).toEqual(['Pedal', 'code:66049', 'Stylus Primary']);
+      expect(config.groups[0].buttons).toEqual(original);
+      expect(change).not.toHaveBeenCalled();
+      component.closeForm();
+      await component.updateComplete;
+      await edit();
+      expect(labels()).toEqual(['Stylus Primary', 'Pedal', 'code:66049']);
+      await move('Move Pedal up');
+      root.querySelector<HTMLElement>('.form-actions [variant="accent"]')!.click();
+      await component.updateComplete;
+      expect(config.groups[0]).toEqual({ id: 'existing', name: 'Existing', buttons: ['key:a', 'button:primary', 'code:66049'] });
+      expect(original).toEqual(['button:primary', 'key:a', 'code:66049']);
+      expect(config.getActionForButtonEvent('key:a', 'press')).toEqual(['set-chord-in-progression', 'custom', 0, 0]);
+      expect(config.getActionForButtonEvent('button:primary', 'press')).toEqual(['set-chord-in-progression', 'custom', 1, 0]);
+      expect(change).toHaveBeenCalledOnce();
+      const restored = new ActionRulesConfig(change.mock.calls[0][0].detail.actionRules);
+      expect(restored.groups[0].buttons).toEqual(['key:a', 'button:primary', 'code:66049']);
+      expect(restored.groupRules).toEqual(config.groupRules);
+    });
+
+    it('provides no reorder controls for empty groups and disables both for a single input', async () => {
+      const component = await mount();
+      component.openAddGroup();
+      await component.updateComplete;
+      const root = component.shadowRoot!;
+      expect(root.querySelector('.group-order')).toBeNull();
+      await select(component, 'Stylus Primary');
+      expect(root.querySelector('.group-order .rule-actions')?.children).toHaveLength(2);
+      for (const control of root.querySelectorAll('.group-order sp-action-button')) {
+        expect(control.hasAttribute('disabled')).toBe(true);
+      }
+      await save(component);
+      expect(root.querySelector('.group-order .rule-actions')).toBeNull();
+    });
+
+    it.each([true, false])('drags inputs before and after other inputs without publishing until Save (spectrum=%s)', async spectrum => {
+      const original: ButtonId[] = ['key:a', 'key:b', 'key:c'];
+      const config = new ActionRulesConfig({
+        groups: [{ id: 'existing', name: 'Existing', buttons: original }],
+      });
+      const component = await mount(config, spectrum);
+      const root = component.shadowRoot!;
+      root.querySelector<HTMLElement>(spectrum ? '[label="Edit Existing"]' : '[aria-label="Edit"]')!.click();
+      await component.updateComplete;
+      const change = vi.fn();
+      component.addEventListener('config-change', change);
+      const labels = () => [...root.querySelectorAll('.group-member-label')].map(element => element.textContent);
+      const row = (label: string) => [...root.querySelectorAll<HTMLElement>('.group-member')]
+        .find(element => element.querySelector('.group-member-label')?.textContent === label)!;
+      const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+      const drag = async (from: string, to: string, after: boolean) => {
+        row(from).querySelector('.group-drag-handle')!.dispatchEvent(Object.assign(
+          new Event('dragstart', { bubbles: true }), { dataTransfer: transfer },
+        ));
+        await component.updateComplete;
+        expect(row(from).classList.contains('dragging')).toBe(true);
+        const target = row(to);
+        vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 200, 60));
+        for (const type of ['dragover', 'drop']) {
+          const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+            { dataTransfer: transfer, clientY: after ? 150 : 110 });
+          target.dispatchEvent(event);
+          await component.updateComplete;
+          expect(event.defaultPrevented).toBe(true);
+          if (type === 'dragover') expect(target.classList.contains(after ? 'drop-after' : 'drop-before')).toBe(true);
+        }
+        expect(root.querySelector('.dragging, .drop-before, .drop-after')).toBeNull();
+      };
+      await drag('Key A', 'Key C', true);
+      expect(labels()).toEqual(['Key B', 'Key C', 'Key A']);
+      await drag('Key A', 'Key B', false);
+      expect(labels()).toEqual(['Key A', 'Key B', 'Key C']);
+      await drag('Key C', 'Key A', false);
+      expect(labels()).toEqual(['Key C', 'Key A', 'Key B']);
+      expect(transfer.effectAllowed).toBe('move');
+      expect(transfer.dropEffect).toBe('move');
+      expect(config.groups[0].buttons).toEqual(original);
+      expect(change).not.toHaveBeenCalled();
+      root.querySelector<HTMLElement>('[aria-label="Move Key C down"]')!.click();
+      await component.updateComplete;
+      expect(labels()).toEqual(['Key A', 'Key C', 'Key B']);
+      root.querySelector<HTMLElement>('.form-actions [variant="accent"]')!.click();
+      await component.updateComplete;
+      expect(change).toHaveBeenCalledOnce();
+      expect(config.groups[0].buttons).toEqual(['key:a', 'key:c', 'key:b']);
+      expect(original).toEqual(['key:a', 'key:b', 'key:c']);
+      expect(root.querySelector('.group-drag-handle')).toBeNull();
+    });
+
+    it('ignores external and self drops, clears aborted drags, and discards cancelled drag edits', async () => {
+      const config = new ActionRulesConfig({
+        groups: [{ id: 'existing', name: 'Existing', buttons: ['key:a', 'key:b'] }],
+      });
+      const component = await mount(config);
+      const root = component.shadowRoot!;
+      root.querySelector<HTMLElement>('[label="Edit Existing"]')!.click();
+      await component.updateComplete;
+      const rows = [...root.querySelectorAll<HTMLElement>('.group-member')];
+      const handle = rows[0].querySelector('.group-drag-handle')!;
+      const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+      const dispatch = async (target: Element, type: string, clientY = 0, relatedTarget: Node | null = null) => {
+        const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+          { dataTransfer: transfer, clientY, relatedTarget });
+        target.dispatchEvent(event);
+        await component.updateComplete;
+        return event;
+      };
+      expect((await dispatch(rows[1], 'dragover')).defaultPrevented).toBe(false);
+      expect((await dispatch(rows[1], 'drop')).defaultPrevented).toBe(false);
+      await dispatch(handle, 'dragstart');
+      await dispatch(rows[0], 'drop');
+      expect(config.groups[0].buttons).toEqual(['key:a', 'key:b']);
+      expect(root.querySelector('.dragging')).toBeNull();
+      await dispatch(handle, 'dragstart');
+      await dispatch(rows[1], 'dragover');
+      expect(rows[1].classList.contains('drop-after')).toBe(true);
+      await dispatch(rows[1], 'dragleave', 0, rows[1].querySelector('.group-member-label'));
+      expect(rows[1].classList.contains('drop-after')).toBe(true);
+      await dispatch(rows[1], 'dragleave');
+      expect(root.querySelector('.drop-before, .drop-after')).toBeNull();
+      await dispatch(handle, 'dragend');
+      expect(root.querySelector('.dragging')).toBeNull();
+      expect((await dispatch(rows[1], 'drop')).defaultPrevented).toBe(false);
+      await dispatch(handle, 'dragstart');
+      await dispatch(rows[1], 'drop');
+      expect([...root.querySelectorAll('.group-member-label')].map(element => element.textContent)).toEqual(['Key B', 'Key A']);
+      component.closeForm();
+      await component.updateComplete;
+      expect(config.groups[0].buttons).toEqual(['key:a', 'key:b']);
+      root.querySelector<HTMLElement>('[label="Edit Existing"]')!.click();
+      await component.updateComplete;
+      expect(root.querySelector('.dragging, .drop-before, .drop-after')).toBeNull();
+      expect((await dispatch(root.querySelector('.group-member')!, 'drop')).defaultPrevented).toBe(false);
+    });
+
     it('retains the existing deletion and associated group-action cleanup', async () => {
       const component = await mount(new ActionRulesConfig({
         groups: [{ id: 'one', name: 'First', buttons: ['key:a'] }, { id: 'two', name: 'Second', buttons: ['key:b'] }],

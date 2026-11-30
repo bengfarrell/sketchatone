@@ -111,6 +111,62 @@ def test_core_owns_private_stock_python_and_hidraw():
     assert "--no-build-isolation" in postinst
 
 
+@pytest.mark.parametrize("previous,existing,mode", [
+    ("", False, "always-on"),
+    ("", True, "always-on"),
+    ("0.3.3", False, "manual"),
+    ("0.3.3", True, "manual"),
+    ("0.3.3", False, "usb-trigger"),
+    ("0.3.3", True, "always-on"),
+])
+def test_network_and_startup_defaults_only_provision_fresh_installs(
+    tmp_path, previous, existing, mode,
+):
+    source = (ROOT / "install-scripts/create-deb.sh").read_text()
+    control = generated_script(source, "CONTROLEOF")
+    dependencies = next(line for line in control.splitlines() if line.startswith("Depends:"))
+    for package in ("network-manager", "dnsmasq-base", "wpasupplicant", "iptables"):
+        assert package in dependencies.split(", ")
+    postinst = generated_script(source, "POSTINSTEOF")
+    block = postinst.split("# Provision recovery networking", 1)[1].split(
+        'if [ -x /usr/bin/sketchatone-setup ]; then', 1,
+    )[0]
+    block = "# Provision recovery networking" + block
+    config_dir = tmp_path / "etc"
+    config_dir.mkdir()
+    config = config_dir / "network.json"
+    original = b'{"enabled":false,"wifi":{"hotspot":{"password":"custom-password"}}}\n'
+    if existing:
+        config.write_bytes(original)
+    rules = tmp_path / "rules"
+    if previous and mode == "usb-trigger":
+        rules.write_text('ENV{SYSTEMD_WANTS}="sketchatone.service"\n')
+    block = block.replace("/etc/sketchatone", str(config_dir)).replace(
+        "/etc/udev/rules.d/99-sketchatone.rules", str(rules),
+    )
+    script = f"CURRENT_MODE={shlex.quote(mode)}\n" + '''
+systemctl() {
+    if [ "$1" = is-enabled ]; then
+        [ "$CURRENT_MODE" = always-on ]
+        return
+    fi
+    echo "systemctl $*"
+}
+provision() { echo "provision $*"; }
+PYTHON=provision
+''' + block
+    result = subprocess.run(
+        ["bash", "-c", script, "postinst", "configure", previous],
+        check=True, capture_output=True, text=True,
+    )
+    assert f"mode: {mode}" in result.stdout
+    provisioned = not previous and not existing
+    assert ("systemctl enable --now NetworkManager" in result.stdout) == provisioned
+    assert ("provision -m sketchatone.cli.network_setup" in result.stdout) == provisioned
+    if existing:
+        assert config.read_bytes() == original
+
+
 def test_ui_is_passive_shared_runtime_addon():
     source = (ROOT / "install-scripts/create-deb-ui.sh").read_text()
     postinst = generated_script(source, "POSTINSTEOF")

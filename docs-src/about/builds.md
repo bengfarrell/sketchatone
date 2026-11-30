@@ -120,20 +120,27 @@ The installer will:
 2. Build the `.deb` file
 3. Install to `/opt/sketchatone/`
 4. Install all Python dependencies in `/opt/sketchatone/venv`, using the OS interpreter
-5. Configure udev rules for USB auto-start
-6. Set up the systemd service
+5. Configure device permissions and always-on startup on fresh installs
+6. Install NetworkManager and provision Wi-Fi recovery on fresh installs
 
 With `--appliance`, the helper then opens the guided headless setup: always-on
 startup, optional USB MIDI gadget setup, and boot trimming. It asks for confirmation
-before applying. Setup leaves the Pi's existing OS Wi-Fi configuration alone and
-does not ask for network credentials. Manage Wi-Fi, hotspot fallback, and phone
-tethering later in the dashboard's Network panel, or preconfigure
-`/etc/sketchatone/network.json`. An existing network JSON is preserved and used
-by the service; if management is enabled there, restarting may disconnect SSH.
+before applying these additional options. Fresh package installation already
+imports saved autoconnecting WPA/WPA2 personal and open Wi-Fi networks into
+`/etc/sketchatone/network.json`, without editing the OS profiles. The active
+network is tried first, then networks in descending autoconnect priority.
+If none connect (or the list is empty), join **Sketchatone** with password
+**sketchatone** and open `http://192.168.50.1` when HTTP uses port 80.
+Change the public default password in **System > Networking**, where additional
+Wi-Fi networks and phone tethering can also be configured. Unsupported security
+profiles are reported and skipped; missing saved passwords stop provisioning.
+An existing network JSON is preserved and used by the service; restarting may
+disconnect SSH when management is enabled.
 Any needed reboot is left to you.
 
-Without `--appliance`, the install retains USB-triggered startup and leaves network
-management disabled. For direct `.deb` installations or to rerun setup later:
+These recovery defaults also apply without `--appliance` and to fresh direct
+`.deb` installs. Upgrades preserve networking settings and startup mode, including
+explicit opt-outs. To rerun the additional appliance setup later:
 
 ```bash
 sudo sketchatone-configure --appliance
@@ -208,7 +215,9 @@ The individual helper commands documented below (`sketchatone-setup`, `sketchato
 
 ### Auto-Start Modes
 
-By default, installation configures **usb-trigger** mode. You can change this behavior:
+Fresh installations configure **always-on** mode so the dashboard and hotspot
+recovery remain available without a tablet. Upgrades preserve the selected mode.
+You can change this behavior:
 
 ```bash
 sudo sketchatone-setup --mode <mode>
@@ -216,8 +225,8 @@ sudo sketchatone-setup --mode <mode>
 
 | Mode | Description |
 |------|-------------|
-| `usb-trigger` | **Default.** Starts automatically when tablet is plugged in, stops when unplugged. Zero resource usage when tablet is disconnected. |
-| `always-on` | Traditional service that starts on boot and runs continuously. |
+| `usb-trigger` | Starts automatically when tablet is plugged in, stops when unplugged. No dashboard or hotspot recovery while stopped. |
+| `always-on` | **Fresh-install default.** Starts on boot and runs continuously, including network recovery. |
 | `manual` | No auto-start. Run manually with `sketchatone` command. HID permissions are preserved. |
 
 #### USB-Triggered Mode (Recommended for Zynthian)
@@ -233,6 +242,9 @@ sudo sketchatone-setup --mode usb-trigger
 - When you unplug the tablet, the service stops
 - Zero CPU/memory usage when the tablet isn't connected
 - Perfect for Zynthian where resources matter
+
+Choose always-on instead if you need hotspot recovery or dashboard access while
+the tablet is disconnected.
 
 #### Checking Status
 

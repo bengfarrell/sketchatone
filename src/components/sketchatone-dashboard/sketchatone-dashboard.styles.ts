@@ -329,6 +329,21 @@ export const styles = css`
     display: none;
   }
 
+  .system-device-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spectrum-spacing-200);
+    flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .usb-rescan-status {
+    flex: 1 1 200px;
+    font-size: var(--spectrum-font-size-100);
+    overflow-wrap: anywhere;
+  }
+
   .performance-actions-editor-toolbar {
     display: flex;
     flex-shrink: 0;

@@ -33,6 +33,7 @@ import ssl
 import logging
 import subprocess
 from dataclasses import dataclass, field
+from concurrent.futures import Future
 from typing import Optional, Dict, Any, List, Set, Callable, Union
 from urllib.parse import unquote
 
@@ -663,6 +664,8 @@ class StrummerWebSocketServer:
 
         # TabletClient composition (initialized when a device is discovered)
         self.tablet_client: Optional[TabletClient] = None
+        self._tablet_reader_thread: Optional[threading.Thread] = None
+        self._usb_rescan_in_progress = False
 
         # Determine public directory for HTTP server
         # Check environment variable first (for packaged apps), then fall back to relative path
@@ -1769,6 +1772,15 @@ class StrummerWebSocketServer:
             elif msg_type == 'apply-config':
                 await self._handle_apply_config(websocket, data)
 
+            elif msg_type == 'trigger-button':
+                button = data.get('button')
+                trigger = data.get('trigger')
+                if (not isinstance(button, str) or trigger not in ('press', 'release', 'hold')
+                        or not self.config.strummer.action_rules.get_rule_for_button_event(button, trigger)):
+                    print(colored('Invalid or unconfigured button trigger', Colors.RED))
+                else:
+                    self.actions.handle_button_event(button, trigger)
+
             elif msg_type == 'update-config':
                 # Handle path-based config updates (like Node.js server)
                 path = data.get('path')
@@ -1823,6 +1835,9 @@ class StrummerWebSocketServer:
             elif msg_type == 'get-midi-devices':
                 # Get available MIDI devices
                 await self._handle_get_midi_devices(websocket)
+
+            elif msg_type == 'rescan-usb-devices':
+                await self._handle_rescan_usb_devices(websocket, data)
 
             elif msg_type == 'restart-service':
                 # Restart the systemd service
@@ -2622,6 +2637,60 @@ class StrummerWebSocketServer:
         if loopback_input_port_ids:
             print(colored(f'[MIDI Devices] !! Loopback detected on input port ids: {loopback_input_port_ids}', Colors.YELLOW))
         return data
+
+    async def _handle_rescan_usb_devices(self, websocket, message) -> None:
+        request_id = message.get('requestId')
+        result = {'requestId': request_id, 'success': False, 'message': ''}
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
+            result['message'] = 'Invalid USB rescan request ID.'
+        elif self._usb_rescan_in_progress or getattr(self, '_applying_config', False):
+            result['message'] = 'A device rescan or configuration apply is already in progress.'
+        else:
+            self._usb_rescan_in_progress = True
+            result['success'] = True
+            messages = []
+
+            async def scan(label, operation):
+                try:
+                    messages.append(f'{label}: {await operation()}')
+                except Exception as error:
+                    result['success'] = False
+                    messages.append(f'{label}: {error}')
+                    print(colored(f'[USB Rescan] {label}: {error}', Colors.RED))
+
+            async def keyboards():
+                if not self.keyboard_listener:
+                    return 'Keyboard input is disabled.'
+                return await asyncio.to_thread(
+                    self.keyboard_listener.rescan, self.keyboard_button_states.clear,
+                )
+
+            async def tablet():
+                if self.dev_mode:
+                    return 'Tablet discovery is disabled in dev mode.'
+                if self.tablet_client is not None:
+                    return 'Tablet is already connected.'
+                if self._tablet_reader_thread is not None and self._tablet_reader_thread.is_alive():
+                    return 'Tablet discovery is already running.'
+                scan_result = Future()
+                self._start_tablet_reader(scan_result)
+                return await asyncio.wrap_future(scan_result)
+
+            async def midi():
+                devices = await asyncio.to_thread(self._get_midi_devices_data)
+                await websocket.send(json.dumps({'type': 'midi-devices', 'data': devices}))
+                return 'Device list refreshed; connections unchanged.'
+
+            try:
+                await scan('Keyboard', keyboards)
+                await scan('Tablet', tablet)
+                await scan('MIDI', midi)
+                result['message'] = ' '.join(messages)
+            finally:
+                self._usb_rescan_in_progress = False
+        if not result['success']:
+            print(colored(f'[USB Rescan] {result["message"]}', Colors.RED))
+        await websocket.send(json.dumps({'type': 'rescan-usb-devices-result', 'data': result}))
 
     async def _handle_get_midi_devices(self, websocket: WebSocketServerProtocol) -> None:
         """Handle get-midi-devices request - returns available MIDI input and output ports."""
@@ -3452,8 +3521,7 @@ class StrummerWebSocketServer:
         # Start reading tablet data in a separate thread (unless in dev mode)
         if not self.dev_mode:
             self.is_running = True
-            tablet_thread = threading.Thread(target=self._run_tablet_reader, daemon=True)
-            tablet_thread.start()
+            self._start_tablet_reader()
 
         # Keep server running
         try:
@@ -3534,7 +3602,15 @@ class StrummerWebSocketServer:
             shutdown_scheduler()
             print(colored('✓ Note scheduler stopped', Colors.GREEN))
 
-    def _run_tablet_reader(self) -> None:
+    def _start_tablet_reader(self, scan_result: Optional[Future] = None) -> None:
+        if self._tablet_reader_thread is not None and self._tablet_reader_thread.is_alive():
+            return
+        self._tablet_reader_thread = threading.Thread(
+            target=self._run_tablet_reader, args=(scan_result,), daemon=True,
+        )
+        self._tablet_reader_thread.start()
+
+    def _run_tablet_reader(self, scan_result: Optional[Future] = None) -> None:
         """Discover a TabletClient and drive its lifecycle from a worker thread.
 
         Runs until ``self.is_running`` becomes False. When ``poll_ms`` is set,
@@ -3542,6 +3618,13 @@ class StrummerWebSocketServer:
         exits the thread if no device is found.
         """
         poll_interval = (self.poll_ms or 2000) / 1000.0
+        def report(message=None, error=None):
+            if scan_result is not None and not scan_result.done():
+                if error is not None:
+                    scan_result.set_exception(error)
+                else:
+                    scan_result.set_result(message)
+
         while self.is_running:
             if self.tablet_client is None:
                 notified = {'flag': False}
@@ -3557,6 +3640,7 @@ class StrummerWebSocketServer:
                         client = TabletClient.discover()
                         if client is None:
                             print(colored('No tablet device found', Colors.RED))
+                            report('No tablet found.')
                             return
                     else:
                         client = wait_for_device(
@@ -3565,6 +3649,9 @@ class StrummerWebSocketServer:
                         )
                 except Exception as e:
                     print(colored(f'Discovery error: {e}', Colors.RED))
+                    report(error=e)
+                    if self.poll_ms is None:
+                        return
                     time.sleep(poll_interval)
                     continue
 
@@ -3588,12 +3675,15 @@ class StrummerWebSocketServer:
                             _aux.perf_hook = self._perf.mark_now
                 except Exception as e:
                     print(colored(f'Tablet reader error: {e}', Colors.RED))
+                    report(error=e)
                     import traceback
                     traceback.print_exc()
                     try:
                         client.stop()
                     except Exception:
                         pass
+                    if self.poll_ms is None:
+                        return
                     time.sleep(poll_interval)
                     continue
 
@@ -3603,8 +3693,10 @@ class StrummerWebSocketServer:
                 print(colored(f'  Aux buttons: {caps.aux_button_count}, pen buttons: {caps.pen_button_count}', Colors.GRAY))
                 self.broadcast_status(True, caps.name)
                 self.broadcast_config(False)
+                report('Tablet connected.')
 
             time.sleep(0.1)
+        report(error=RuntimeError('Server stopped before tablet discovery completed.'))
 
 
 def main():

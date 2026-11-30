@@ -55,7 +55,7 @@ import {
 import { KeyboardListener } from '../utils/keyboard-listener.js';
 import { generateSelfSignedCert, loadSSLCert, getSSLCertPaths } from '../utils/ssl-cert.js';
 import { configValidationTemplate, configFingerprint, validateCompleteConfig, normalizeCompleteConfig } from '../utils/config-validation.js';
-import type { ApplyConfigMessage, ApplyConfigResult } from '../types/tablet-events.js';
+import type { ApplyConfigMessage, ApplyConfigResult, RescanUsbDevicesResult } from '../types/tablet-events.js';
 import {
   NETWORK_UNSUPPORTED_REASON,
   type NetworkServerMessage,
@@ -192,6 +192,8 @@ class StrummerWebSocketServer {
   private actions: Actions;
   private keyboardListener: KeyboardListener | null = null;
   private keyboardButtonStates: Map<string, boolean> = new Map();
+  private usbRescanInProgress = false;
+  private tabletDiscoveryRunning = false;
 
   // State tracking for stylus buttons
   private buttonState = {
@@ -986,17 +988,35 @@ class StrummerWebSocketServer {
     const poll = async (): Promise<void> => {
       this.devicePollTimer = null;
       try {
-        const client = await TabletClient.discover();
-        if (client) {
-          await this.attachTabletClient(client);
-          return;
-        }
+        await this.scanTablet();
+        if (this.deviceConnected) return;
       } catch (e) {
         console.log(chalk.gray(`[Tablet] Discovery error: ${(e as Error).message}`));
       }
       this.devicePollTimer = setTimeout(poll, interval);
     };
     this.devicePollTimer = setTimeout(poll, interval);
+  }
+
+  private async scanTablet(): Promise<string> {
+    if (this.devMode) return 'Tablet discovery is disabled in dev mode.';
+    if (this.deviceConnected) return 'Tablet is already connected.';
+    if (this.tabletDiscoveryRunning) return 'Tablet discovery is already running.';
+    this.tabletDiscoveryRunning = true;
+    try {
+      const client = await TabletClient.discover();
+      if (!client) return 'No tablet found.';
+      try {
+        await this.attachTabletClient(client);
+      } catch (error) {
+        this.tabletClient = null;
+        client.stop();
+        throw error;
+      }
+      return 'Tablet connected.';
+    } finally {
+      this.tabletDiscoveryRunning = false;
+    }
   }
 
   /**
@@ -1090,6 +1110,13 @@ class StrummerWebSocketServer {
         this.actions.setActionRulesConfig(this.config.strummer.actionRules);
       }
 
+      if (path === 'strummer.pitch') {
+        this.actions.setPitchStartingConfig(this.config.strummer.pitch);
+      }
+      if (path === 'strummer.harmonicContext') {
+        this.actions.setHarmonicContextStartingConfig(this.config.strummer.harmonicContext);
+      }
+
       // Re-apply action rules if they changed
       if (path.includes('actionRules') || path.includes('action_rules')) {
         this.actions.setActionRulesConfig(this.config.strummer.actionRules);
@@ -1169,6 +1196,19 @@ class StrummerWebSocketServer {
     } catch (e) {
       console.error(chalk.red(`Failed to update config: ${path}`), e);
     }
+  }
+
+  private handleTriggerButton(message: { button?: unknown; trigger?: unknown }): void {
+    const { trigger } = message;
+    const rules = this.config.strummer.actionRules;
+    const button = rules.groups.flatMap(group => group.buttons).find(input => input === message.button)
+      ?? rules.rules.find(rule => rule.button === message.button)?.button;
+    if (!button || (trigger !== 'press' && trigger !== 'release' && trigger !== 'hold') ||
+        !rules.getRuleForButtonEvent(button, trigger)) {
+      console.error('[WebSocket] Invalid or unconfigured button trigger:', message);
+      return;
+    }
+    this.actions.handleButtonEvent(button, trigger);
   }
 
   /**
@@ -1776,7 +1816,7 @@ class StrummerWebSocketServer {
    * Handle get-midi-devices request
    * Returns available MIDI input and output ports
    */
-  private async handleGetMidiDevices(client: WebSocket): Promise<void> {
+  private async handleGetMidiDevices(client: WebSocket): Promise<boolean> {
     try {
       const inputPorts: Array<{ id: number; name: string }> = [];
       const outputPorts: Array<{ id: number; name: string }> = [];
@@ -1849,8 +1889,51 @@ class StrummerWebSocketServer {
       };
 
       client.send(JSON.stringify(response));
+      return true;
     } catch (error) {
       console.error(chalk.red('[Get MIDI Devices] Error:'), error);
+      return false;
+    }
+  }
+
+  private async handleRescanUsbDevices(client: WebSocket, message: { requestId?: unknown }): Promise<void> {
+    const requestId = typeof message.requestId === 'string' ? message.requestId : '';
+    const result: RescanUsbDevicesResult = { requestId, success: false, message: '' };
+    if (!requestId || requestId.length > 128) {
+      result.message = 'Invalid USB rescan request ID.';
+    } else if (this.usbRescanInProgress || this.applyingConfig) {
+      result.message = 'A device rescan or configuration apply is already in progress.';
+    } else {
+      this.usbRescanInProgress = true;
+      result.success = true;
+      const messages: string[] = [];
+      const scan = async (label: string, operation: () => Promise<string>) => {
+        try {
+          messages.push(`${label}: ${await operation()}`);
+        } catch (error) {
+          result.success = false;
+          const detail = error instanceof Error ? error.message : String(error);
+          messages.push(`${label}: ${detail}`);
+          console.error(chalk.red(`[USB Rescan] ${label}: ${detail}`));
+        }
+      };
+      try {
+        await scan('Keyboard', async () => this.keyboardListener
+          ? this.keyboardListener.rescan(() => this.keyboardButtonStates.clear())
+          : 'Keyboard input is disabled.');
+        await scan('Tablet', () => this.scanTablet());
+        await scan('MIDI', async () => {
+          if (!await this.handleGetMidiDevices(client)) throw new Error('Device list refresh failed; check server logs.');
+          return 'Device list refreshed; connections unchanged.';
+        });
+        result.message = messages.join(' ');
+      } finally {
+        this.usbRescanInProgress = false;
+      }
+    }
+    if (!result.success) console.error(chalk.red(`[USB Rescan] ${result.message}`));
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({ type: 'rescan-usb-devices-result', data: result }));
     }
   }
 
@@ -2524,6 +2607,10 @@ class StrummerWebSocketServer {
         try {
           const parsed = JSON.parse(message.toString());
           if (this.handleNetworkMessage(ws, parsed)) return;
+          if (parsed.type === 'rescan-usb-devices') {
+            void this.handleRescanUsbDevices(ws, parsed);
+            return;
+          }
           if (this.applyingConfig && parsed.type !== 'apply-config') return;
           if (parsed.type === 'set-throttle' && typeof parsed.throttleMs === 'number') {
             this.setThrottle(parsed.throttleMs);
@@ -2534,6 +2621,8 @@ class StrummerWebSocketServer {
             this.broadcastButtonDetectionState();
           } else if (parsed.type === 'apply-config') {
             void this.handleApplyConfig(ws, parsed);
+          } else if (parsed.type === 'trigger-button') {
+            this.handleTriggerButton(parsed);
           } else if (parsed.type === 'update-config' && typeof parsed.path === 'string') {
             this.handleConfigUpdate(parsed.path, parsed.value);
           } else if (parsed.type === 'save-config') {
@@ -2616,12 +2705,18 @@ class StrummerWebSocketServer {
             try {
               const parsed = JSON.parse(message.toString());
               if (this.handleNetworkMessage(ws, parsed)) return;
+              if (parsed.type === 'rescan-usb-devices') {
+                void this.handleRescanUsbDevices(ws, parsed);
+                return;
+              }
               if (this.applyingConfig && parsed.type !== 'apply-config') return;
               if (parsed.type === 'set-throttle' && typeof parsed.throttleMs === 'number') {
                 this.setThrottle(parsed.throttleMs);
                 console.log(chalk.yellow(`Throttle changed to: ${parsed.throttleMs}ms`));
               } else if (parsed.type === 'apply-config') {
                 void this.handleApplyConfig(ws, parsed);
+              } else if (parsed.type === 'trigger-button') {
+                this.handleTriggerButton(parsed);
               } else if (parsed.type === 'update-config' && typeof parsed.path === 'string') {
                 this.handleConfigUpdate(parsed.path, parsed.value);
               } else if (parsed.type === 'save-config') {
@@ -2682,6 +2777,7 @@ class StrummerWebSocketServer {
       this.deviceConnected = false;
     } else {
       console.log(chalk.gray('\nDiscovering tablet...'));
+      this.tabletDiscoveryRunning = true;
       try {
         const pollInterval = this.devicePollInterval;
         const client = pollInterval != null
@@ -2705,6 +2801,8 @@ class StrummerWebSocketServer {
         console.log(chalk.yellow(`\n⚠ Failed to attach tablet: ${error.message}`));
         this.deviceConnected = false;
         this.startDevicePolling();
+      } finally {
+        this.tabletDiscoveryRunning = false;
       }
     }
 

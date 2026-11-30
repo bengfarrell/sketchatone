@@ -6,6 +6,7 @@ import type { ActionButton } from '@spectrum-web-components/action-button';
 import type { Tab, Tabs } from '@spectrum-web-components/tabs';
 import type { ActionMenu } from '@spectrum-web-components/action-menu';
 import type { Picker } from '@spectrum-web-components/picker';
+import type { NumberField } from '@spectrum-web-components/number-field';
 import defaultConfig from '../../public/configs/default.json';
 import { MidiStrummerConfig } from '../../src/models/midi-strummer-config.js';
 import { resolveChordModeEntry } from '../../src/models/chord-mode.js';
@@ -122,7 +123,7 @@ describe('independent performance chord view', () => {
       expect(grid.parentElement).toBe(panel);
       expect(context.parentNode).toBe(root);
       expect(panel.nextElementSibling).toBe(context);
-      expect([...grid.querySelectorAll('.cell')].every(cell => cell.parentElement === grid)).toBe(true);
+      expect([...grid.querySelectorAll('.cell')].every(cell => cell.parentElement?.parentElement === grid)).toBe(true);
     }
   });
 
@@ -158,19 +159,19 @@ describe('independent performance chord view', () => {
     expect(progression.disabled).toBe(true);
   });
 
-  it('renders chord modes as unwired buttons with the current mode indicated', async () => {
+  it('requests chord mode changes while waiting for the backend to confirm the selection', async () => {
     const view = await mount();
     view.chordModes = { ...chordModes, minor: chordModes.major, jazz: chordModes.major };
     await view.updateComplete;
     const changes = vi.fn();
-    view.addEventListener('group-action-change', changes);
+    view.addEventListener('performance-control-change', changes);
     const buttons = [...view.shadowRoot!.querySelectorAll<ActionButton>('sp-action-button.mode-pill')];
     expect(buttons.map(button => button.textContent)).toEqual(['major', 'minor', 'jazz']);
     expect(buttons.map(button => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
-    expect(buttons.every(button => button.type === 'button' && button.title.includes('Design preview only'))).toBe(true);
+    expect(buttons.every(button => button.type === 'button' && button.title.includes('Change to'))).toBe(true);
     const modes = view.shadowRoot!.querySelector('.chord-modes')!;
     expect(modes.getAttribute('aria-label')).toBe('Harmonic chord modes');
-    expect(modes.previousElementSibling?.classList.contains('root-control')).toBe(true);
+    expect(modes.previousElementSibling?.querySelector('.root-control')).not.toBeNull();
     expect(buttons.every(button => button.parentElement === modes)).toBe(true);
 
     const before = chords(view);
@@ -179,7 +180,12 @@ describe('independent performance chord view', () => {
     expect(view.modeName).toBe('major');
     expect(chords(view)).toEqual(before);
     expect(buttons.map(button => button.selected)).toEqual([true, false, false]);
-    expect(changes).not.toHaveBeenCalled();
+    expect(changes.mock.calls[0][0].detail).toEqual({ control: 'mode', value: 'minor' });
+    view.modeName = 'minor';
+    await view.updateComplete;
+    expect(buttons.map(button => button.selected)).toEqual([false, true, false]);
+    buttons[1].click();
+    expect(changes).toHaveBeenCalledOnce();
   });
 
   it('does not toggle disconnected Spectrum mapping buttons', async () => {
@@ -434,27 +440,115 @@ describe('independent performance chord view', () => {
     expect(chords(view)[0]).toBe('B (oct 3)');
   });
 
-  it('shows an unwired Spectrum root picker below the grid without changing chords or configuration', async () => {
+  it('requests root changes without changing chords before the backend acknowledges them', async () => {
     const view = await mount();
     const before = chords(view);
     const original = structuredClone(view.actionRules);
     const changes = vi.fn();
-    view.addEventListener('group-action-change', changes);
+    view.addEventListener('performance-control-change', changes);
     const root = view.shadowRoot!.querySelector<Picker>('.context sp-picker[aria-label="Root"]')!;
     expect(root.value).toBe('C');
     expect([...root.querySelectorAll('sp-menu-item')].map(option => option.value)).toEqual(expect.arrayContaining(['C', 'C#', 'Db', 'Bb', 'B']));
     expect(view.shadowRoot!.querySelector('select')).toBeNull();
     expect(view.shadowRoot!.querySelector('.controls select')).toBeNull();
-    expect(root.title).toContain('Design preview only');
+    expect(root.title).toBe('Change the harmonic root');
     expect(root.hasAttribute('aria-describedby')).toBe(false);
 
     select(view, 'Root', 'Db');
     await view.updateComplete;
-    expect(root.value).toBe('Db');
+    expect(root.value).toBe('C');
     expect(view.root).toBe('C');
     expect(chords(view)).toEqual(before);
     expect(view.actionRules).toEqual(original);
-    expect(changes).not.toHaveBeenCalled();
+    expect(changes.mock.calls[0][0].detail).toEqual({ control: 'root', value: 'Db' });
+    view.root = 'Db';
+    await view.updateComplete;
+    expect(root.value).toBe('Db');
+    expect(chords(view)[0]).toBe('Db (oct 4)');
+  });
+
+  it.each(['press', 'release', 'hold'] as const)('clicks assigned chord cells with the configured %s trigger', async trigger => {
+    const view = await mount();
+    view.actionRules!.groupRules[0].trigger = trigger;
+    const requests = vi.fn();
+    view.addEventListener('performance-button-trigger', requests);
+    const buttons = [...view.shadowRoot!.querySelectorAll<HTMLButtonElement>('button.cell')];
+    buttons[0].click();
+    expect(requests.mock.calls[0][0].detail).toEqual({ button: 'key:9', trigger });
+    expect(buttons[3].disabled).toBe(true);
+    buttons[3].click();
+    expect(requests).toHaveBeenCalledOnce();
+    view.connected = false;
+    await view.updateComplete;
+    expect(buttons.every(button => button.disabled)).toBe(true);
+    buttons[0].click();
+    expect(requests).toHaveBeenCalledOnce();
+  });
+
+  it('compensates root selection for existing transposition and displays the effective octave', async () => {
+    const view = await mount();
+    view.root = 'B';
+    view.pitchOffset = 2;
+    await view.updateComplete;
+    const change = vi.fn();
+    view.addEventListener('performance-control-change', change);
+    expect(view.shadowRoot!.querySelector<NumberField>('sp-number-field')!.value).toBe(5);
+    select(view, 'Root', 'Eb');
+    await Promise.resolve();
+    expect(change.mock.calls[0][0].detail).toEqual({ control: 'root', value: 'Db' });
+    expect(view.shadowRoot!.querySelector<Picker>('[aria-label="Root"]')!.value).toBe('C#');
+  });
+
+  it('transposes octave in whole octaves, preserves semitone offsets, and limits edits to 0-8', async () => {
+    const view = await mount();
+    view.pitchOffset = 2;
+    await view.updateComplete;
+    const change = vi.fn();
+    view.addEventListener('performance-control-change', change);
+    const root = view.shadowRoot!;
+    const field = root.querySelector<NumberField>('sp-number-field')!;
+    expect(field.value).toBe(4);
+    root.querySelector<HTMLElement>('[label="Raise octave"]')!.click();
+    expect(change.mock.calls[0][0].detail).toEqual({ control: 'pitch-offset', value: 14 });
+    view.pitchOffset = 14;
+    await view.updateComplete;
+    expect(field.value).toBe(5);
+    root.querySelector<HTMLElement>('[label="Lower octave"]')!.click();
+    expect(change.mock.calls[1][0].detail).toEqual({ control: 'pitch-offset', value: 2 });
+    for (const value of [0, 8]) {
+      field.value = value;
+      field.dispatchEvent(new Event('change'));
+      await Promise.resolve();
+      expect(change.mock.calls.at(-1)![0].detail).toEqual({ control: 'pitch-offset', value: 14 + (value - 5) * 12 });
+    }
+    for (const value of [-1, 9]) {
+      field.value = value;
+      expect(field.value).toBe(value < 0 ? 0 : 8);
+      field.dispatchEvent(new Event('change'));
+      await Promise.resolve();
+      expect(change.mock.calls.at(-1)![0].detail).toEqual({
+        control: 'pitch-offset', value: 14 + ((value < 0 ? 0 : 8) - 5) * 12,
+      });
+    }
+    const count = change.mock.calls.length;
+    for (const value of [NaN, 4.5]) {
+      field.value = value;
+      field.dispatchEvent(new Event('change'));
+      await Promise.resolve();
+    }
+    expect(change).toHaveBeenCalledTimes(count);
+    view.pitchOffset = -48;
+    await view.updateComplete;
+    expect(root.querySelector('[label="Lower octave"]')?.hasAttribute('disabled')).toBe(true);
+    view.pitchOffset = 48;
+    await view.updateComplete;
+    expect(root.querySelector('[label="Raise octave"]')?.hasAttribute('disabled')).toBe(true);
+    view.connected = false;
+    await view.updateComplete;
+    expect(field.disabled).toBe(true);
+    select(view, 'Root', 'G');
+    root.querySelector<HTMLElement>('[label="Raise octave"]')!.click();
+    expect(change).toHaveBeenCalledTimes(count);
   });
 
   it('preserves a progression octave override when switching back and forth', async () => {
@@ -507,6 +601,11 @@ describe('independent performance chord view', () => {
     view.actionRules = null;
     await view.updateComplete;
     expect(view.shadowRoot!.textContent).toContain('No chord button group configured');
+    expect(view.shadowRoot!.querySelector<NumberField>('sp-number-field')!.value).toBe(4);
+    const changes = vi.fn();
+    view.addEventListener('performance-control-change', changes);
+    view.shadowRoot!.querySelector<HTMLElement>('[label="Raise octave"]')!.click();
+    expect(changes.mock.calls[0][0].detail).toEqual({ control: 'pitch-offset', value: 12 });
   });
 
   it('highlights only the matching group and button, including fixed progression actions', async () => {

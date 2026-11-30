@@ -281,6 +281,8 @@ See **[Scales and MIDI-Driven Mode](/about/scales-and-midi-driven-mode/)** for c
 
 Button groups allow you to assign multiple buttons to work together, typically for chord progressions.
 
+In the web UI's **Groups** editor, edit a group and drag a selected button or key by its dotted handle, or use the **Up** and **Down** controls to change its position. Drop on the upper or lower half of another input to place it before or after that input; a highlighted line shows the drop position. Input order determines the corresponding chord position. Click **Save** to apply the new order; **Cancel** discards changes.
+
 ### Group Format
 
 ```json
