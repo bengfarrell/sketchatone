@@ -190,6 +190,9 @@ are not edited. Open **System > Networking** to configure and explicitly apply:
 - An ordered list of Wi-Fi networks to try, each with a connection timeout.
 - A password-protected fallback hotspot if none connect.
 - Independent USB phone tethering, which can coexist with Wi-Fi.
+- Optional Bluetooth (BLE) dashboard control alongside Wi-Fi, on the Python Linux
+  backend. Enable it in **System > Networking**; it defaults off and is independent
+  of Wi-Fi/USB management.
 
 For source/manual launches, opt in to the settings file explicitly:
 
@@ -234,6 +237,28 @@ Personal Hotspot and trust/pair the Pi on iPhone. iPhone support additionally
 requires the OS's `ipheth`, `usbmuxd`, and `libimobiledevice` support. Phone/carrier
 restrictions and dashboard access from the tethering phone need device-specific
 confirmation. The Pi may charge the phone, increasing power draw.
+
+For wireless control without occupying your phone's Wi-Fi connection, enable BLE
+and select Sketchatone using **Connect Bluetooth** in the web app. No OS pairing,
+Pi pairing mode, trust command, or existing Wi-Fi connection is required to
+establish BLE access once enabled. One connected peer per adapter is supported.
+**Bluetooth access is open:** no password or BLE link encryption is required.
+Any nearby device can read live data and use all dashboard controls, including
+network configuration and service administration. HTTPS protects loading the
+web app, not the BLE link. Disable Bluetooth when not needed.
+The Pi package includes BlueZ, `rfkill`, and the Python Bluetooth extra; source
+Linux installs need BlueZ, `rfkill`, and
+`python -m pip install -e '.[bluetooth]'` from `python/`.
+A supported browser on a trusted HTTPS page
+(such as Android Chrome) offers **Connect Bluetooth** after disconnecting the
+WebSocket. Safari/iPhone does not support Web Bluetooth. BLE carries dashboard
+commands and live visualizations, not HTML or audio: load the web app from an
+accessible HTTPS host first. An already loaded page can keep working after
+leaving Wi-Fi, but reloading a Pi-hosted page still needs access to the Pi.
+Bluetooth starts independently of the instrument, and errors appear in Networking
+status. Enabled Bluetooth startup clears software radio blocks automatically.
+Restoring Bluetooth hardware disabled by boot trimming requires a reboot;
+the remaining boot optimizations and Wi-Fi recovery are retained.
 
 Use network administration only on trusted networks. Passwords are stored in a
 restricted device file and are not returned to browsers or included in musical

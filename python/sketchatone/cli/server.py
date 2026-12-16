@@ -558,6 +558,7 @@ class StrummerWebSocketServer:
         self.dev_mode = dev_mode
         self._network_store = None
         self._network_manager = None
+        self._bluetooth_manager = None
         self._network_apply_task = None
         if network_config_path:
             from ..networking import NetworkConfigStore, NetworkManager
@@ -565,6 +566,10 @@ class StrummerWebSocketServer:
             self._network_store.load()
             self._network_manager = NetworkManager(
                 self._network_store, on_status=self._network_status_changed,
+            )
+            from ..networking.ble import BluetoothManager
+            self._bluetooth_manager = BluetoothManager(
+                self._network_store, self._handle_client, self._bluetooth_status_changed,
             )
 
         # ---- Perf instrumentation ----------------------------------------
@@ -1692,7 +1697,20 @@ class StrummerWebSocketServer:
         # Resume event bus when first client connects
         if len(self.clients) == 1:
             self.event_bus.resume()
-        
+
+        try:
+            await self._send_initial_client_state(websocket)
+            async for message in websocket:
+                await self._handle_client_message(websocket, message)
+        except (websockets.exceptions.ConnectionClosed, ConnectionError):
+            pass
+        finally:
+            self.clients.discard(websocket)
+            print(colored(f'Client disconnected: {client_addr}', Colors.YELLOW))
+            if len(self.clients) == 0:
+                self.event_bus.pause()
+
+    async def _send_initial_client_state(self, websocket) -> None:
         # Send initial config (is_saved_state=True since this is the saved state on connection)
         await websocket.send(json.dumps({
             'type': 'config',
@@ -1726,18 +1744,12 @@ class StrummerWebSocketServer:
             'enabled': self.detecting_device_buttons,
         }))
 
-        try:
-            async for message in websocket:
-                await self._handle_client_message(websocket, message)
-        except websockets.exceptions.ConnectionClosed:
-            pass
-        finally:
-            self.clients.discard(websocket)
-            print(colored(f'Client disconnected: {client_addr}', Colors.YELLOW))
-            
-            # Pause event bus when no clients connected
-            if len(self.clients) == 0:
-                self.event_bus.pause()
+        await websocket.send(json.dumps({
+            'type': 'network-settings', 'data': self._network_settings_snapshot(),
+        }))
+        await websocket.send(json.dumps({
+            'type': 'network-status', 'data': self._network_status_snapshot(),
+        }))
     
     async def _handle_client_message(self, websocket: WebSocketServerProtocol, message: str) -> None:
         """Handle incoming client message"""
@@ -1852,17 +1864,30 @@ class StrummerWebSocketServer:
     def _network_status_snapshot(self) -> Dict[str, Any]:
         manager = getattr(self, '_network_manager', None)
         if manager is None:
-            return {
+            status = {
                 'supported': False, 'mode': 'unmanaged',
                 'message': 'Start the Python server with --network-config PATH to configure networking.',
             }
-        return manager.status
+        else:
+            status = dict(manager.status)
+        bluetooth = getattr(self, '_bluetooth_manager', None)
+        status['bluetooth'] = dict(bluetooth.status) if bluetooth else {
+            'enabled': False, 'mode': 'disabled', 'error': None,
+            'message': 'Bluetooth requires a device network configuration path.',
+        }
+        return status
 
     def _network_settings_snapshot(self) -> Dict[str, Any]:
         store = getattr(self, '_network_store', None)
         status = self._network_status_snapshot()
+        from ..networking.ble import bluetooth_support
+        bluetooth_supported, bluetooth_reason = bluetooth_support()
+        capability = {'bluetoothSupported': bluetooth_supported and store is not None}
+        if bluetooth_reason or store is None:
+            capability['bluetoothReason'] = bluetooth_reason or status['message']
         if store is None:
-            return {'supported': False, 'reason': status['message'], 'revision': '', 'settings': None}
+            return {**capability, 'supported': False, 'reason': status['message'],
+                    'revision': '', 'settings': None}
         if not hasattr(self, '_network_revision_key'):
             self._network_revision_key = secrets.token_bytes(32)
         revision = hmac.new(
@@ -1871,6 +1896,7 @@ class StrummerWebSocketServer:
             hashlib.sha256,
         ).hexdigest()
         return {
+            **capability,
             'supported': status.get('supported', False),
             'reason': status.get('message', ''),
             'revision': revision, 'settings': store.public_config(),
@@ -1878,8 +1904,11 @@ class StrummerWebSocketServer:
 
     async def _network_status_changed(self, status: Dict[str, Any]) -> None:
         await self._broadcast_to_all_clients(json.dumps({
-            'type': 'network-status', 'data': status,
+            'type': 'network-status', 'data': self._network_status_snapshot(),
         }))
+
+    async def _bluetooth_status_changed(self, status: Dict[str, Any]) -> None:
+        await self._network_status_changed(status)
 
     async def _handle_network_settings(self, websocket, message) -> None:
         result = {'requestId': message.get('requestId'), 'success': False}
@@ -1887,8 +1916,16 @@ class StrummerWebSocketServer:
         store = getattr(self, '_network_store', None)
         try:
             snapshot = self._network_settings_snapshot()
-            if manager is None or store is None or not snapshot['supported']:
+            if manager is None or store is None:
                 raise ValueError(snapshot.get('reason') or 'Network management is unavailable.')
+            # A Bluetooth-only edit is valid without nmcli, including disabling
+            # a saved setting on a machine whose optional dependency is missing.
+            submitted = message.get('settings')
+            if not snapshot['supported']:
+                candidate = store.validate(submitted)
+                current = store.config
+                if any(candidate[key] != current[key] for key in ('enabled', 'wifi', 'usb')):
+                    raise ValueError(snapshot.get('reason') or 'Network management is unavailable.')
             if manager.busy or (self._network_apply_task and not self._network_apply_task.done()):
                 raise ValueError('Network settings are already being applied. Wait before retrying.')
             if not isinstance(message.get('requestId'), str) or not message['requestId']:
@@ -1915,7 +1952,14 @@ class StrummerWebSocketServer:
 
     async def _apply_network_settings_later(self) -> None:
         await asyncio.sleep(0.5)
-        await self._network_manager.apply()
+        bluetooth = getattr(self, '_bluetooth_manager', None)
+        if bluetooth is not None:
+            await bluetooth.apply()
+        # BLE remains independent of NetworkManager availability/failure.
+        try:
+            await self._network_manager.apply()
+        except RuntimeError as error:
+            print(colored(f'Network settings apply failed: {error}', Colors.RED))
     
     async def _handle_apply_config(self, websocket, message) -> None:
         result = {'requestId': message.get('requestId'), 'success': False}
@@ -3525,6 +3569,8 @@ class StrummerWebSocketServer:
 
         # Keep server running
         try:
+            if self._bluetooth_manager is not None:
+                await self._bluetooth_manager.apply()
             if self._network_manager is not None:
                 await self._network_manager.start()
             await asyncio.Future()  # Run forever
@@ -3535,6 +3581,8 @@ class StrummerWebSocketServer:
             if self._network_apply_task is not None:
                 self._network_apply_task.cancel()
                 await asyncio.gather(self._network_apply_task, return_exceptions=True)
+            if self._bluetooth_manager is not None:
+                await self._bluetooth_manager.stop()
             if self._network_manager is not None:
                 await self._network_manager.stop()
             # Stop keyboard listener

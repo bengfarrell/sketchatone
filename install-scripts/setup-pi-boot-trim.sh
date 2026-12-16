@@ -43,7 +43,9 @@ DISABLE_TIMERS=(
 
 # Bookworm moved firmware config under /boot/firmware. Fall back to
 # /boot for older images.
-if [ -d /boot/firmware ]; then
+if [ -n "${SKETCHATONE_BOOT_DIR:-}" ]; then
+    BOOT_DIR="$SKETCHATONE_BOOT_DIR"
+elif [ -d /boot/firmware ]; then
     BOOT_DIR=/boot/firmware
 else
     BOOT_DIR=/boot
@@ -52,6 +54,58 @@ CONFIG_TXT="$BOOT_DIR/config.txt"
 CMDLINE_TXT="$BOOT_DIR/cmdline.txt"
 MARK_BEGIN="# >>> Sketchatone boot-trim >>>"
 MARK_END="# <<< Sketchatone boot-trim <<<"
+NETWORK_CONFIG="${SKETCHATONE_NETWORK_CONFIG:-/etc/sketchatone/network.json}"
+RUN_DIR="${SKETCHATONE_RUN_DIR:-/run/sketchatone}"
+BLUETOOTH_ENABLED=0
+
+load_bluetooth_setting() {
+    if [ -f "$NETWORK_CONFIG" ]; then
+        # Fail on malformed private settings instead of disabling a saved radio.
+        BLUETOOTH_ENABLED=$(python3 - "$NETWORK_CONFIG" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as config_file:
+    enabled = json.load(config_file).get("bluetooth", {}).get("enabled", False)
+if not isinstance(enabled, bool):
+    raise ValueError("bluetooth.enabled must be a boolean")
+print(int(enabled))
+PY
+)
+    fi
+}
+
+restore_bluetooth() {
+    check_root
+    local removed=0 service
+    if [ -f "$CONFIG_TXT" ]; then
+        if sed -n "/$MARK_BEGIN/,/$MARK_END/p" "$CONFIG_TXT" | grep -qE '^[[:space:]]*dtoverlay=disable-bt([,[:space:]]|$)'; then
+            removed=1
+        fi
+        # Restore Bluetooth ONLY; keep splash/delay and all unrelated trimming.
+        sed -i "/$MARK_BEGIN/,/$MARK_END/{/^[[:space:]]*dtoverlay=disable-bt\\([,[:space:]].*\\)\\{0,1\\}$/d;}" "$CONFIG_TXT" || return "$?"
+    fi
+    if [ "$removed" -eq 1 ]; then
+        mkdir -p "$RUN_DIR" || return "$?"
+        touch "$RUN_DIR/bluetooth-reboot-required" || return "$?"
+    fi
+    for service in bluetooth.service hciuart.service bthelper@.service; do
+        systemctl unmask "$service" || return "$?"
+        if [ "$service" != bthelper@.service ] && \
+            systemctl list-unit-files --no-legend "$service" | grep -q "^$service"; then
+            systemctl enable "$service" || return "$?"
+            # A firmware-disabled UART cannot start until reboot.
+            if [ ! -f "$RUN_DIR/bluetooth-reboot-required" ]; then
+                systemctl start "$service" || return "$?"
+            fi
+        fi
+    done
+    if [ -f "$RUN_DIR/bluetooth-reboot-required" ] || \
+        { [ -f "$CONFIG_TXT" ] && grep -qE '^[[:space:]]*dtoverlay=disable-bt([,[:space:]]|$)' "$CONFIG_TXT"; }; then
+        print_warning "Bluetooth restoration requires reboot. Any disable-bt outside the managed block must be removed manually."
+        return 10
+    fi
+    print_success "Bluetooth services restored; unrelated boot trimming retained."
+}
 
 check_root() {
     if [ "$EUID" -ne 0 ]; then
@@ -67,6 +121,10 @@ backup_once() {
 mask_services() {
     print_info "Masking unused services..."
     for s in "${DISABLE_SERVICES[@]}"; do
+        case "$s" in
+            bluetooth.service|hciuart.service|bthelper@.service)
+                [ "$BLUETOOTH_ENABLED" -eq 0 ] || continue ;;
+        esac
         if systemctl list-unit-files "$s" >/dev/null 2>&1; then
             systemctl disable --now "$s" 2>/dev/null || true
             systemctl mask "$s" 2>/dev/null || true
@@ -128,9 +186,9 @@ patch_config_txt() {
 $MARK_BEGIN
 disable_splash=1
 boot_delay=0
-dtoverlay=disable-bt
-$MARK_END
 CFGEOF
+    [ "$BLUETOOTH_ENABLED" -eq 1 ] || echo "dtoverlay=disable-bt" >> "$CONFIG_TXT"
+    echo "$MARK_END" >> "$CONFIG_TXT"
 }
 
 patch_cmdline_txt() {
@@ -149,6 +207,10 @@ patch_cmdline_txt() {
 
 install_trim() {
     check_root
+    load_bluetooth_setting
+    if [ "$BLUETOOTH_ENABLED" -eq 1 ]; then
+        restore_bluetooth || [ "$?" -eq 10 ]
+    fi
     purge_packages
     mask_services
     socket_activate_ssh
@@ -158,8 +220,7 @@ install_trim() {
     print_success "Boot-trim applied. Reboot to take effect."
     echo ""
     echo "Notes:"
-    echo "  • Bluetooth disabled at the device-tree level. Don't enable"
-    echo "    this if you plan to use Bluetooth MIDI."
+    echo "  • Bluetooth trimming follows bluetooth.enabled in $NETWORK_CONFIG."
     echo "  • SSH now starts on first connection (ssh.socket)."
     echo "  • cloud-init purged — re-install manually if needed."
     echo "  • Backups: ${CONFIG_TXT}.sketchatone.bak / ${CMDLINE_TXT}.sketchatone.bak"
@@ -168,6 +229,7 @@ install_trim() {
 
 restore_trim() {
     check_root
+    load_bluetooth_setting
     print_info "Restoring services..."
     for s in "${DISABLE_SERVICES[@]}"; do
         systemctl unmask "$s" 2>/dev/null || true
@@ -186,6 +248,9 @@ restore_trim() {
     print_info "Restoring $CONFIG_TXT / $CMDLINE_TXT from backups..."
     [ -f "${CONFIG_TXT}.sketchatone.bak" ] && cp "${CONFIG_TXT}.sketchatone.bak" "$CONFIG_TXT"
     [ -f "${CMDLINE_TXT}.sketchatone.bak" ] && cp "${CMDLINE_TXT}.sketchatone.bak" "$CMDLINE_TXT"
+    if [ "$BLUETOOTH_ENABLED" -eq 1 ]; then
+        restore_bluetooth || [ "$?" -eq 10 ]
+    fi
     print_warning "cloud-init was purged on --install. Re-install with: sudo apt install cloud-init"
     print_success "Restored. Reboot to take effect."
 }
@@ -193,13 +258,16 @@ restore_trim() {
 case "${1:---install}" in
     --install) install_trim ;;
     --restore) restore_trim ;;
+    --restore-bluetooth) restore_bluetooth ;;
     --help|-h)
         cat << USAGE
-Usage: sudo $0 [--install|--restore]
+Usage: sudo $0 [--install|--restore|--restore-bluetooth]
 
   --install   (default) Mask unused services, patch $BOOT_DIR/config.txt
               and $BOOT_DIR/cmdline.txt for faster boot.
   --restore   Re-enable everything and restore firmware config from .bak.
+  --restore-bluetooth  Remove ONLY the managed disable-bt overlay and unmask/
+              enable Bluetooth services. Exit 10 means reboot required.
 USAGE
         ;;
     *) print_error "Unknown option: $1"; exit 1 ;;

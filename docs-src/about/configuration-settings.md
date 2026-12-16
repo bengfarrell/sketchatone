@@ -702,6 +702,9 @@ Example device configuration:
   },
   "usb": {
     "enabled": true
+  },
+  "bluetooth": {
+    "enabled": false
   }
 }
 ```
@@ -717,6 +720,71 @@ USB tethering is independent of Wi-Fi selection. It manages only USB-backed
 Ethernet interfaces, not the Pi's USB MIDI gadget. Phone permissions and tethering
 must be enabled on the phone. It does not guarantee dashboard reachability from
 every phone model.
+
+### Optional Bluetooth dashboard connection
+
+`bluetooth.enabled` defaults to `false` and is independent of the top-level
+`enabled` switch (which manages Wi-Fi/USB). Enable it in **System > Networking**
+and explicitly Apply. Wi-Fi, hotspot recovery, and WebSockets remain available.
+These settings stay in the private device file, not musical presets.
+
+The Python Linux backend uses the Pi 4's built-in BLE radio through BlueZ.
+Bluetooth starts separately from the instrument; startup failures appear in
+Networking status and server logs rather than preventing MIDI/tablet startup.
+If appliance boot trimming disabled Bluetooth hardware, restoring it requires
+a reboot. Only Bluetooth-specific trimming is restored.
+Every enabled Bluetooth startup also runs `rfkill unblock bluetooth` before
+powering on the adapter, clearing saved OS software blocks without unblocking
+Wi-Fi. Hardware blocks cannot be overridden. Failure to clear a software block
+is reported in Networking status and server logs; MIDI/tablet startup continues.
+
+The dashboard offers **Connect Bluetooth** when the browser exposes Web Bluetooth
+in a secure context. Use Android Chrome with trusted HTTPS, or localhost during
+development. Safari/iPhone and browsers without the API do not show the option.
+Browser capability, not the user-agent string, determines availability.
+BLE access is intentionally open once enabled: no OS pairing, trusted-device
+list, pairing agent, pairing window, or password is required. One connected
+Bluetooth peer per Pi adapter is supported.
+
+**Any nearby device can read live data and use all dashboard commands, including
+network configuration and service administration. BLE link encryption is not
+required, so data and commands may travel unencrypted.** Browser device permission
+is not server authentication. HTTPS protects downloading the web app, not BLE
+traffic. Disable Bluetooth when not needed. Application authentication/passwords
+are not implemented.
+
+The Pi package installs BlueZ (5.66 or newer), `rfkill`, and the Python Bluetooth extra.
+For a source installation on Linux, install BlueZ, `rfkill`, and
+`python -m pip install -e '.[bluetooth]'` from `python/` inside your virtual
+environment. The service needs permission to access BlueZ's system D-Bus;
+the packaged Pi service runs as root. Source installations also need permission
+to change Bluetooth's rfkill state.
+
+Enable BLE, reboot if Networking reports it is required, then tap **Connect
+Bluetooth** in the web app and select Sketchatone. No terminal commands or OS
+Bluetooth Settings are needed to pair a phone. Browser permission prompts still
+apply. Wi-Fi is not needed to establish or reuse a BLE connection after enabling
+the feature.
+
+When upgrading an older paired-only BLE server, restart the updated Python
+backend so BlueZ re-registers the open GATT characteristics. Updating only the
+hosted web app does not change the Pi's pairing policy. Existing OS bonds do not
+need to be removed; a never-paired phone can also connect.
+
+BLE carries the existing dashboard commands and event messages, including live
+tablet/strum visualizations. It does not carry audio, serve HTML, or replace the
+Pi's local MIDI engine. Load the web app from a trusted HTTPS host reachable on
+your phone before connecting. An already loaded page can continue over BLE after
+leaving Wi-Fi, but reloading a Pi-hosted page still requires network access to
+the Pi; offline caching is not provided.
+
+Messages are fragmented according to the negotiated ATT payload size, with
+ordered writes, bounded queues, and incomplete-transfer detection. Reconnection
+uses the selected device without reopening the chooser; manually disconnecting
+cancels retries. Visualization smoothness and added Bluetooth boot time must be
+measured on the actual Pi/phone; neither a fixed frame rate nor latency is guaranteed.
+
+### Wi-Fi/USB prerequisites
 
 Linux NetworkManager must be installed and running. The Pi package installs it
 and enables it during fresh provisioning; manual launches must arrange it.

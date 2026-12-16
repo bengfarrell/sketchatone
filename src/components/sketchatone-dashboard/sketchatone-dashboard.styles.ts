@@ -926,6 +926,18 @@ export const styles = css`
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .connection-error {
+    color: var(--sketch-color-red-700);
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 640px) {
+    .performance-disconnected .connection-group sp-textfield {
+      flex-basis: 100%;
+    }
   }
 
   .save-button-group {

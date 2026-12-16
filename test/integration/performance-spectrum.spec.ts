@@ -46,7 +46,7 @@ for (const width of [320, 800, 1280]) {
       const footer = page.locator('.performance-footer');
       await expect(prompt).toBeVisible();
       await expect(prompt).toContainText('Not connected');
-      await expect(prompt).toContainText('Connect to a WebSocket server');
+      await expect(prompt).toContainText('Connect to Sketchatone');
       await page.clock.runFor(15000);
       expect(await page.evaluate(() => sessionStorage.getItem('startup-ws-attempts'))).toBe('1');
       await expect(content).toBeHidden();

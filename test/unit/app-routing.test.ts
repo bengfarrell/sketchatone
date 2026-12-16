@@ -54,6 +54,26 @@ async function mount(path: string) {
 }
 
 describe('app routes', () => {
+  it.each([true, false])('offers Bluetooth only with secure browser support (%s)', async supported => {
+    vi.stubGlobal('isSecureContext', supported);
+    vi.stubGlobal('navigator', {
+      bluetooth: { requestDevice: vi.fn() },
+      language: navigator.language,
+      languages: navigator.languages,
+      userAgent: navigator.userAgent,
+    });
+    vi.spyOn(StrummerWebSocketClient.prototype, 'connect').mockImplementation(() => {});
+    const connections = vi.spyOn(StrummerWebSocketClient.prototype, 'onConnectionStateChange');
+    const bluetooth = vi.spyOn(StrummerWebSocketClient.prototype, 'connectBluetooth').mockResolvedValue();
+    const { dashboard } = await mount('/perform');
+    connections.mock.calls[0][0]('error');
+    await dashboard.updateComplete;
+    const button = dashboard.shadowRoot!.querySelector<HTMLElement>('.connect-bluetooth');
+    expect(Boolean(button)).toBe(supported);
+    button?.click();
+    expect(bluetooth).toHaveBeenCalledTimes(supported ? 1 : 0);
+  });
+
   it('rescans from System and identifies mock hardware feedback', async () => {
     vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const rescan = vi.spyOn(MockStrummerClient.prototype, 'rescanUsbDevices');
@@ -1114,7 +1134,7 @@ describe('app routes', () => {
       expect(field.value).toBe(`ws://${window.location.hostname}:8081`);
       expect(root.textContent).not.toContain('Connecting to backend');
       expect(root.querySelector('.performance-disconnected')?.textContent).toContain('Not connected');
-      expect(root.querySelector('.performance-disconnected')?.textContent).toContain('Connect to a WebSocket server');
+      expect(root.querySelector('.performance-disconnected')?.textContent).toContain('Connect to Sketchatone');
       expect(root.querySelector<HTMLElement>('.performance-connected-content')!.hidden).toBe(true);
       expect(root.querySelector('footer .performance-footer-page')).not.toBeNull();
       expect(root.querySelector('footer sp-textfield')).toBeNull();

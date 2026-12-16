@@ -147,6 +147,7 @@ interface MockStoredNetworkConfig {
     hotspot: { ssid: string; password: string | null; address: string };
   };
   usb: { enabled: boolean };
+  bluetooth: { enabled: boolean };
 }
 
 function buildMockNetworkConfig(): MockStoredNetworkConfig {
@@ -161,6 +162,7 @@ function buildMockNetworkConfig(): MockStoredNetworkConfig {
       hotspot: { ssid: 'Sketchatone', password: null, address: '192.168.50.1/24' },
     },
     usb: { enabled: false },
+    bluetooth: { enabled: false },
   };
 }
 
@@ -182,6 +184,7 @@ function publicMockNetworkConfig(config: MockStoredNetworkConfig): PublicNetwork
       },
     },
     usb: { enabled: config.usb.enabled },
+    bluetooth: { enabled: config.bluetooth.enabled },
   };
 }
 
@@ -264,17 +267,27 @@ export class MockStrummerClient extends StrummerWebSocketClient {
       settings: publicMockNetworkConfig(this.mockNetwork),
       revision: `mock-${this.mockNetworkRevision}`,
       supported: true,
+      bluetoothSupported: true,
+      bluetoothReason: 'Mock preview: no Bluetooth hardware is configured.',
       reason: 'Mock preview: settings are kept in memory only.',
     };
   }
 
   private mockNetworkStatus(): NetworkStatusData {
-    return this.mockNetwork.enabled
+    const network: NetworkStatusData = this.mockNetwork.enabled
       ? { supported: true, mode: 'hotspot', enabled: true, connected: true,
           interface: this.mockNetwork.wifi.interface, activeConnection: this.mockNetwork.wifi.hotspot.ssid,
           addresses: [this.mockNetwork.wifi.hotspot.address], message: 'Mock hotspot active.' }
       : { supported: true, mode: 'disabled', enabled: false, connected: false,
           message: 'Network management is disabled.' };
+    return {
+      ...network,
+      bluetooth: {
+        enabled: this.mockNetwork.bluetooth.enabled,
+        mode: this.mockNetwork.bluetooth.enabled ? 'mock' : 'disabled',
+        message: 'Mock preview: no BLE radio is active.',
+      },
+    };
   }
 
   override requestNetworkSettings(): void {
@@ -326,6 +339,7 @@ export class MockStrummerClient extends StrummerWebSocketClient {
         hotspot: { ssid: settings.wifi.hotspot.ssid, address: settings.wifi.hotspot.address, password: hotspotPassword },
       },
       usb: { enabled: settings.usb.enabled },
+      bluetooth: { enabled: settings.bluetooth?.enabled ?? this.mockNetwork.bluetooth.enabled },
     };
     this.mockNetworkRevision++;
     const saved = this.mockNetworkSettings();

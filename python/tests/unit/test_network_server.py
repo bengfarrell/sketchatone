@@ -158,3 +158,41 @@ async def test_real_store_and_manager_protocol_contract(tmp_path, monkeypatch):
         instance._network_apply_task.cancel()
         await asyncio.gather(instance._network_apply_task, return_exceptions=True)
         await instance._network_manager.stop()
+
+
+async def test_bluetooth_only_settings_can_apply_without_nmcli(tmp_path, monkeypatch):
+    from sketchatone.networking import NetworkConfigStore, NetworkManager
+
+    monkeypatch.setattr("sketchatone.networking.ble.bluetooth_support", lambda: (True, None))
+    instance = StrummerWebSocketServer.__new__(StrummerWebSocketServer)
+    instance.clients = set()
+    instance._network_apply_task = None
+    instance._network_store = NetworkConfigStore(tmp_path / "device-network.json")
+    instance._network_manager = NetworkManager(instance._network_store)
+    instance._network_manager.status.update(supported=False, message="nmcli unavailable")
+    instance._bluetooth_manager = Mock()
+    instance._bluetooth_manager.status = {"enabled": False, "mode": "disabled", "error": None}
+    snapshot = instance._network_settings_snapshot()
+    assert snapshot["bluetoothSupported"]
+    assert not snapshot["supported"]
+    socket = AsyncMock()
+    await instance._handle_network_settings(socket, {
+        "requestId": "ble-only", "revision": snapshot["revision"],
+        "settings": {"bluetooth": {"enabled": True}},
+    })
+    try:
+        assert json.loads(socket.send.call_args.args[0])["data"]["success"]
+        assert instance._network_store.config["bluetooth"]["enabled"]
+        assert not instance._network_store.config["enabled"]
+        assert instance._network_status_snapshot()["bluetooth"]["mode"] == "disabled"
+    finally:
+        instance._network_apply_task.cancel()
+        await asyncio.gather(instance._network_apply_task, return_exceptions=True)
+
+
+async def test_wifi_failure_does_not_prevent_bluetooth_apply(server):
+    server._bluetooth_manager = Mock()
+    server._bluetooth_manager.apply = AsyncMock()
+    server._network_manager.apply.side_effect = RuntimeError("nmcli unavailable")
+    await server._apply_network_settings_later()
+    server._bluetooth_manager.apply.assert_awaited_once()

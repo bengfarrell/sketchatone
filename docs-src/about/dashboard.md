@@ -68,7 +68,7 @@ and Diagnostics tabs. MIDI is the default tab, combining device selection,
 refresh, passthrough, and loopback warnings with a MIDI Input section showing
 live notes, connection status, source, and input mode. Device connections appear
 above the input monitor in one scrollable view. Networking contains the existing
-status, Wi-Fi/hotspot/USB settings, Form/JSON editor, and explicitly confirmed
+status, Wi-Fi/hotspot/USB and optional Bluetooth settings, Form/JSON editor, and explicitly confirmed
 Apply workflow. Switching tabs preserves networking drafts without applying them.
 Diagnostics replaces the former top-level Test section, with Pad, Stylus, and
 Events views selected using Spectrum underline tabs. Pad reuses the original
@@ -90,7 +90,7 @@ reconnect a MIDI port. No new automatic device polling is enabled; existing
 tablet polling settings are unchanged. In mock mode, no hardware is scanned.
 The separate `/test`, `/midi`, and `/network` routes have been removed.
 The original MIDI and Network Settings panels remain available at `/panels`.
-Shared navigation preserves the WebSocket connection, theme preference, and
+Shared navigation preserves the WebSocket or Bluetooth connection, theme preference, and
 query parameters, including `?mock=1`. Browser back/forward and direct loading
 work with both servers. Only tab content scrolls; tabs, header, and footer stay fixed.
 When the backend is disconnected, top-level navigation is dimmed and disabled,
@@ -106,6 +106,37 @@ the body shows a connection-check message. If the attempt fails or takes more
 than five seconds, the URL field appears without further automatic startup
 retries. Manual connection controls and reconnection after a successful connection
 remain available. This startup check also runs when opening `/panels` directly.
+Supported browsers on a trusted HTTPS page also offer **Connect Bluetooth**.
+Enable BLE on the Python Linux server in **System > Networking** first,
+then disconnect the WebSocket and choose the Bluetooth
+device. No OS pairing, pairing mode, or Wi-Fi connection is needed for BLE access
+once enabled. Bluetooth is open: any nearby device can read live data and use all
+dashboard controls, including network and service administration. There is no
+password, and BLE link encryption is not required. Disable it when not needed.
+In the new views, click the footer's backend connection status to
+disconnect and choose another transport. Wi-Fi remains available, and the phone can retain cellular internet.
+Safari does not support Web Bluetooth; unsupported browsers do not show the
+button. Bluetooth carries control and live visualizations, not the web page
+itself. Reloading still needs access to whichever HTTPS host serves the app.
+Bluetooth reconnects to the selected device after a dropped link; Disconnect
+cancels retries, and transport errors appear beside the connection controls.
+Connection errors identify the failed step (device selection, GATT connection,
+service/characteristic discovery, capability read, notification subscription, or
+handshake), retain the original platform message, and suggest retrying or checking
+browser permissions or the Pi's connection status. A platform message such as "Unsupported device" does not by
+itself establish hardware incompatibility. The browser console retains the
+original error for diagnosis.
+After a successful Bluetooth handshake, the app remembers that device's browser
+ID locally for the current origin. A later **Connect Bluetooth** click reconnects
+to that permitted device, when the browser supports `getDevices()`, without
+guessing between identical names. If saved permission is revoked, clear the site's
+saved data to select a device again.
+Browsers without `getDevices()` continue to use the chooser. There is no automatic
+Bluetooth connection on page load. Failed choices do not replace the last
+successful device. Connection errors include the selected device name/browser
+ID, and the console logs that identity on success. IDs are browser/origin-specific,
+not Bluetooth MAC addresses; changing host, port, profile, or clearing site data
+can require selecting a device again.
 Once connected from `/`, the
 entry URL is replaced with `/perform`, preserving query parameters and avoiding
 an extra browser-history entry. Explicit routes such as `/system` and `/panels`

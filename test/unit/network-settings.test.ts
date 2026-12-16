@@ -185,6 +185,18 @@ describe('network status formatting', () => {
 });
 
 describe('network draft helpers', () => {
+  it('round-trips Bluetooth independently of Wi-Fi and preserves it when JSON omits the field', () => {
+    const saved = publicConfig({ bluetooth: { enabled: true } });
+    const draft = draftFromPublic(saved);
+    expect(draft.enabled).toBe(false);
+    expect(submittedFromDraft(draft).bluetooth).toEqual({ enabled: true });
+    expect(draftFromJson(JSON.stringify(publicConfig()), saved).bluetooth).toEqual({ enabled: true });
+    expect(draftFromJson(JSON.stringify({ ...saved, bluetooth: { enabled: false } }), saved).bluetooth)
+      .toEqual({ enabled: false });
+    expect(() => draftFromJson(JSON.stringify({ ...saved, bluetooth: { enabled: 'yes' } }), saved)).toThrow(/boolean|true or false/);
+    expect(submittedFromDraft(draftFromPublic(publicConfig()))).not.toHaveProperty('bluetooth');
+  });
+
   it('omits blank passwords and keeps network priority order', () => {
     const draft = draftFromPublic(publicConfig());
     draft.wifi.networks[1].password = 'new-password';
@@ -310,6 +322,57 @@ describe('network-settings-panel', () => {
     expect($<HTMLElement>(panel, 'sketch-button.apply').hasAttribute('disabled')).toBe(true);
   });
 
+  it('enables and applies BLE independently of Wi-Fi, with visible runtime status', async () => {
+    const { panel, client } = await mount();
+    const settings = publicConfig({ bluetooth: { enabled: false } });
+    client.emit('network-settings', {
+      settings, revision: 'ble-1', supported: true, bluetoothSupported: true,
+    });
+    client.emit('network-status', {
+      mode: 'disabled', bluetooth: { enabled: false, mode: 'reboot-required', message: 'Reboot the Pi.' },
+    });
+    await panel.updateComplete;
+    expect($<HTMLInputElement>(panel, '#bluetooth-enabled').disabled).toBe(false);
+    expect($(panel, '.bluetooth-open-warning')!.textContent).toContain('no pairing or password is required');
+    expect($(panel, '.bluetooth-open-warning')!.textContent).toContain('Any nearby device');
+    expect($(panel, '[data-testid="network-status"]')!.textContent).toContain('reboot-required');
+    expect($(panel, '[data-testid="network-status"]')!.textContent).toContain('Reboot the Pi.');
+    await check(panel, '#bluetooth-enabled', true);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    $<HTMLElement>(panel, 'sketch-button.apply').click();
+    expect(client.applied[0].settings.bluetooth).toEqual({ enabled: true });
+    expect(client.applied[0].settings.enabled).toBe(false);
+    expect(client.applied[0].settings.wifi.enabled).toBe(true);
+  });
+
+  it('disables unsupported Bluetooth without blocking Wi-Fi and hides it on older servers', async () => {
+    const { panel, client } = await mount();
+    client.sendSettings(publicConfig(), 'old');
+    await panel.updateComplete;
+    expect($(panel, '#bluetooth-enabled')).toBeNull();
+    client.emit('network-settings', {
+      settings: publicConfig({ bluetooth: { enabled: false } }),
+      revision: 'new', supported: true, bluetoothSupported: false, bluetoothReason: 'BlueZ is unavailable.',
+    });
+    await panel.updateComplete;
+    expect($<HTMLInputElement>(panel, '#bluetooth-enabled').disabled).toBe(true);
+    expect($<HTMLInputElement>(panel, '#wifi-enabled').disabled).toBe(false);
+    expect(panel.shadowRoot!.textContent).toContain('BlueZ is unavailable.');
+  });
+
+  it('allows disabling previously enabled BLE even when runtime support is unavailable', async () => {
+    const { panel, client } = await mount();
+    client.emit('network-settings', {
+      settings: publicConfig({ bluetooth: { enabled: true } }),
+      revision: 'broken', supported: false, bluetoothSupported: false, bluetoothReason: 'Bluetooth is unavailable.',
+    });
+    await panel.updateComplete;
+    expect($<HTMLInputElement>(panel, '#bluetooth-enabled').disabled).toBe(false);
+    await check(panel, '#bluetooth-enabled', false);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    $<HTMLElement>(panel, 'sketch-button.apply').click();
+    expect(client.applied[0].settings.bluetooth).toEqual({ enabled: false });
+  });
   it('applies only after explicit confirmation, then clears credentials', async () => {
     const { panel, client } = await mount();
     const storage = vi.spyOn(Storage.prototype, 'setItem');

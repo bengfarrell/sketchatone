@@ -1,6 +1,6 @@
 /**
  * Sketchatone Dashboard
- * WebSocket-only tablet viewer with strum-specific visualizers
+ * Network/Bluetooth tablet viewer with strum-specific visualizers
  */
 
 import { LitElement, nothing, type PropertyValues } from 'lit';
@@ -92,6 +92,7 @@ import {
   type ServerActionEvent,
 } from '../../utils/strummer-websocket-client.js';
 import { MockStrummerClient } from '../../utils/mock-strummer-client.js';
+import { isWebBluetoothSupported } from '../../utils/bluetooth-transport.js';
 import '../config-json-editor/config-json-editor.js';
 import type { ConfigJsonEditor } from '../config-json-editor/config-json-editor.js';
 import type { ApplyConfigResult, RescanUsbDevicesResult } from '../../types/tablet-events.js';
@@ -264,6 +265,9 @@ export class SketchatoneDashboard extends LitElement {
   // WebSocket state
   @state()
   private websocketConnected = false;
+
+  @state() private connectionPending = false;
+  @state() private connectionError = '';
 
   @state()
   private initialConnectionPending = false;
@@ -476,6 +480,9 @@ export class SketchatoneDashboard extends LitElement {
   }
 
   private setupClient() {
+    this.client.on<Error>('error', error => {
+      this.connectionError = error.message;
+    });
     this.client.on<RescanUsbDevicesResult>('rescan-usb-devices-result', result => {
       if (result.requestId === this.usbRescanRequest) this.finishUsbRescan(result);
     });
@@ -485,6 +492,8 @@ export class SketchatoneDashboard extends LitElement {
         if (state === 'connected') this.client.setAutoReconnect(true);
       }
       this.websocketConnected = state === 'connected';
+      this.connectionPending = state === 'connecting';
+      if (state === 'connected') this.connectionError = '';
       if (!this.websocketConnected && this.usbRescanRequest) {
         this.finishUsbRescan({
           requestId: this.usbRescanRequest, success: false,
@@ -746,13 +755,23 @@ export class SketchatoneDashboard extends LitElement {
   }
 
   private connectWebSocket() {
+    if (this.connectionPending && !this.initialConnectionPending) return;
+    this.finishInitialConnection();
+    this.connectionError = '';
     if (this.client instanceof StrummerWebSocketClient) {
       this.client.setAutoReconnect(true);
       this.client.connect(this.websocketUrl);
     }
   }
 
+  private connectBluetooth() {
+    this.finishInitialConnection();
+    this.connectionError = '';
+    void this.client.connectBluetooth();
+  }
+
   private disconnectWebSocket() {
+    this.finishInitialConnection();
     this.client.disconnect();
     this.resetData();
   }
@@ -766,7 +785,7 @@ export class SketchatoneDashboard extends LitElement {
       // Connected state
       const label = this.isMockMode
         ? `Mock${this.websocketServerInfo ? ` · ${this.websocketServerInfo}` : ''}`
-        : (this.websocketServerInfo || 'Connected');
+        : `${this.client.transport === 'bluetooth' ? 'Bluetooth · ' : ''}${this.websocketServerInfo || 'Connected'}`;
       return html`
         <div class="connection-group">
           <div class="status-badge connected">
@@ -789,6 +808,7 @@ export class SketchatoneDashboard extends LitElement {
           aria-label="WebSocket server URL"
           size=${this.spectrum ? 'l' : 's'}
           placeholder="ws://localhost:8081"
+          ?disabled=${this.connectionPending}
           .value=${this.websocketUrl}
           @input=${this.handleWebSocketUrlChange}
           @keydown=${(event: KeyboardEvent) => {
@@ -798,10 +818,21 @@ export class SketchatoneDashboard extends LitElement {
             }
           }}
           style=${this.spectrum ? nothing : 'width: 250px;'}></${this.tags.text}>
-        <${this.tags.button} size=${this.spectrum ? 'l' : 's'} variant="primary" @click=${this.connectWebSocket}>
+        <${this.tags.button} size=${this.spectrum ? 'l' : 's'} variant="primary" @click=${this.connectWebSocket}
+          ?disabled=${this.connectionPending}>
           Connect
         </${this.tags.button}>
+        ${!this.isMockMode && isWebBluetoothSupported() ? html`
+          <${this.tags.button} class="connect-bluetooth" size=${this.spectrum ? 'l' : 's'} variant="secondary"
+            ?disabled=${this.connectionPending} @click=${this.connectBluetooth}>Connect Bluetooth</${this.tags.button}>
+        ` : nothing}
+        ${this.connectionPending ? html`
+          <span role="status">Connecting...</span>
+          <${this.tags.button} size=${this.spectrum ? 'l' : 's'} variant="secondary"
+            @click=${this.disconnectWebSocket}>Cancel</${this.tags.button}>
+        ` : nothing}
       </div>
+      ${this.connectionError ? html`<p class="connection-error" role="alert">${this.connectionError}</p>` : nothing}
     `;
   }
 
@@ -2070,7 +2101,8 @@ export class SketchatoneDashboard extends LitElement {
     const midiInput = !connected ? 'Unavailable'
       : inputs.length > 0 ? inputs.map(port => port.name).join(', ')
         : this.serverMidiConnected ? this.lastMidiPortName ?? 'Connected' : 'Not connected';
-    const connectionLabel = this.isMockMode ? 'Mock preview' : connected ? 'Backend connected' : 'Backend disconnected';
+    const connectionLabel = this.isMockMode ? 'Mock preview' : connected
+      ? `Backend connected${this.client.transport === 'bluetooth' ? ' (Bluetooth)' : ''}` : 'Backend disconnected';
     const host = window.location.hostname || 'Unknown';
     const tabletStatus = !connected ? 'Unavailable' : this.tabletConnected ? 'Connected' : 'Not connected';
     const configName = connected ? this.currentConfigName ?? 'None' : 'Unavailable';
@@ -2087,10 +2119,17 @@ export class SketchatoneDashboard extends LitElement {
     ] as const;
     const footerGroups = [
       html`
-        <div class="performance-connection ${connected ? 'connected' : ''}" title=${connectionLabel}>
+        ${connected && !this.isMockMode ? html`
+        <sp-action-button quiet class="performance-connection connected"
+          label="Disconnect backend" aria-label="Disconnect backend"
+          title="Disconnect to choose Wi-Fi or Bluetooth" @click=${this.disconnectWebSocket}>
           <span class="performance-status-dot" aria-hidden="true"></span>
           <span class="performance-connection-label">${connectionLabel}</span>
-        </div>
+        </sp-action-button>
+        ` : html`<div class="performance-connection ${connected ? 'connected' : ''}" title=${connectionLabel}>
+          <span class="performance-status-dot" aria-hidden="true"></span>
+          <span class="performance-connection-label">${connectionLabel}</span>
+        </div>`}
         <dl><div><dt>IP / host</dt><dd title=${host}>${host}</dd></div></dl>
       `,
       html`<dl>
@@ -2150,7 +2189,7 @@ export class SketchatoneDashboard extends LitElement {
                 <p role="status">Checking WebSocket connection...</p>
               ` : html`
                 <h1>Not connected</h1>
-                <p role="status">Connect to a WebSocket server to use Sketchatone.</p>
+                <p role="status">Connect to Sketchatone over Wi-Fi/WebSocket${isWebBluetoothSupported() ? ' or Bluetooth' : ''}.</p>
                 ${this.renderConnectionStatus()}
               `}
             </section>
@@ -2411,7 +2450,7 @@ export class SketchatoneDashboard extends LitElement {
           <div class="disconnected-message">
             <p role="status">${this.initialConnectionPending
               ? 'Checking WebSocket connection...'
-              : 'Connect to a WebSocket server to view strummer data'}</p>
+              : 'Connect to Sketchatone to view strummer data'}</p>
           </div>
         ` : html`
         ${compact ? html`

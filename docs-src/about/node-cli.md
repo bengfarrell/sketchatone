@@ -18,7 +18,7 @@ include corresponding updates and regression coverage in both implementations.
 Node.js remains an alternate utility, not a frozen or deprecated reference.
 
 Appliance features do not need Node.js equivalents. Managed Wi-Fi, fallback
-hotspots, USB tethering management, guided appliance setup, system-service
+hotspots, USB tethering management, optional BLE dashboard hosting, guided appliance setup, system-service
 integration, and the native Pi UI belong to the Python appliance. Node's server
 can still serve the browser dashboard over networking managed by the OS; its
 Network panel reports device networking management as unsupported. JACK MIDI

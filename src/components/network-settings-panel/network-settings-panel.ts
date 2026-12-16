@@ -34,6 +34,7 @@ export interface NetworkDraft {
     hotspot: { ssid: string; address: string; passwordSet: boolean; password: string };
   };
   usb: { enabled: boolean };
+  bluetooth?: { enabled: boolean };
 }
 
 const MAX_NETWORKS = 20;
@@ -60,6 +61,7 @@ export function draftFromPublic(settings: PublicNetworkConfig): NetworkDraft {
       },
     },
     usb: { enabled: Boolean(settings.usb?.enabled) },
+    ...(settings.bluetooth ? { bluetooth: { enabled: settings.bluetooth.enabled } } : {}),
   };
 }
 
@@ -82,6 +84,7 @@ export function submittedFromDraft(draft: NetworkDraft): SubmittedNetworkConfig 
       },
     },
     usb: { enabled: draft.usb.enabled },
+    ...(draft.bluetooth ? { bluetooth: { enabled: draft.bluetooth.enabled } } : {}),
   };
 }
 
@@ -205,6 +208,7 @@ function draftToJson(draft: NetworkDraft): string {
       },
     },
     usb: { enabled: draft.usb.enabled },
+    ...(draft.bluetooth ? { bluetooth: { enabled: draft.bluetooth.enabled } } : {}),
   };
   return JSON.stringify(value, null, 2);
 }
@@ -216,8 +220,10 @@ export function draftFromJson(text: string, saved: PublicNetworkConfig | null): 
   if (!isObject(raw)) throw new Error('Network settings must be a JSON object.');
   const wifi = raw.wifi ?? {};
   const usb = raw.usb ?? {};
+  const bluetooth = raw.bluetooth ?? saved?.bluetooth;
   const hotspot = wifi.hotspot ?? {};
   if (!isObject(wifi) || !isObject(usb) || !isObject(hotspot)) throw new Error('wifi, wifi.hotspot and usb must be objects.');
+  if (bluetooth !== undefined && !isObject(bluetooth)) throw new Error('bluetooth must be an object.');
   const bool = (v: unknown, field: string, fallback: boolean) => {
     if (v === undefined) return fallback;
     if (typeof v !== 'boolean') throw new Error(`${field} must be true or false.`);
@@ -262,6 +268,9 @@ export function draftFromJson(text: string, saved: PublicNetworkConfig | null): 
       },
     },
     usb: { enabled: bool(usb.enabled, 'usb.enabled', false) },
+    ...(bluetooth !== undefined ? {
+      bluetooth: { enabled: bool(bluetooth.enabled, 'bluetooth.enabled', saved?.bluetooth?.enabled ?? false) },
+    } : {}),
   };
 }
 
@@ -449,7 +458,7 @@ export class NetworkSettingsPanel extends LitElement {
   }
 
   private get supported(): boolean {
-    return Boolean(this.serverData?.supported);
+    return Boolean(this.serverData?.supported || this.serverData?.bluetoothSupported || this.serverData?.settings?.bluetooth?.enabled);
   }
 
   private get editable(): boolean {
@@ -527,7 +536,7 @@ export class NetworkSettingsPanel extends LitElement {
       return;
     }
     if (!this.spectrum && !window.confirm(
-      'Apply network settings?\n\nThe device may disconnect from its current network while it switches Wi-Fi, hotspot, or USB networking. ' +
+      'Apply network settings?\n\nThe device may disconnect while switching Wi-Fi, hotspot, USB networking, or disabling Bluetooth. ' +
       'This dashboard may lose its connection and you may need to rejoin the device on a different network.',
     )) return;
     const requestId = newRequestId();
@@ -552,6 +561,11 @@ export class NetworkSettingsPanel extends LitElement {
         ${s.message ? html`<dt>Message</dt><dd>${s.message}</dd>` : nothing}
         ${s.error ? html`<dt>Error</dt><dd class="status-error">${s.error}</dd>` : nothing}
         ${s.usbError ? html`<dt>USB error</dt><dd class="status-error">${s.usbError}</dd>` : nothing}
+        ${s.bluetooth ? html`
+          <dt>Bluetooth</dt><dd>${s.bluetooth.mode ?? (s.bluetooth.enabled ? 'Enabled' : 'Disabled')}</dd>
+          ${s.bluetooth.message ? html`<dt>Bluetooth message</dt><dd>${s.bluetooth.message}</dd>` : nothing}
+          ${s.bluetooth.error ? html`<dt>Bluetooth error</dt><dd class="status-error">${s.bluetooth.error}</dd>` : nothing}
+        ` : nothing}
         ${s.busy ? html`<dt>Busy</dt><dd>Applying settings…</dd>` : nothing}
       </dl>
     `;
@@ -601,7 +615,27 @@ export class NetworkSettingsPanel extends LitElement {
         <${this.tags.checkbox} id="network-enabled" type="checkbox" class=${this.spectrum ? '' : 'sketch-checkbox'} .checked=${draft.enabled}
           @change=${(e: Event) => this.editDraft(d => { d.enabled = fieldChecked(e); })} ?disabled=${!this.editable} size=${this.spectrum ? 'xl' : undefined}></${this.tags.checkbox}>
       </div>
-      <div class="hint">When off, Sketchatone leaves the system's network configuration untouched.</div>
+      <div class="hint">When off, Sketchatone leaves Wi-Fi and USB networking untouched. Bluetooth is enabled independently.</div>
+
+      ${draft.bluetooth ? html`
+        <fieldset>
+          <legend>Bluetooth</legend>
+          <div class="row">
+            <${this.tags.label} for="bluetooth-enabled">Enable Bluetooth connection (BLE)</${this.tags.label}>
+            <${this.tags.checkbox} id="bluetooth-enabled" type="checkbox" class=${this.spectrum ? '' : 'sketch-checkbox'}
+              .checked=${draft.bluetooth.enabled}
+              @change=${(e: Event) => this.editDraft(d => { if (d.bluetooth) d.bluetooth.enabled = fieldChecked(e); })}
+              label="Enable Bluetooth connection (BLE)" aria-label="Enable Bluetooth connection (BLE)"
+              ?disabled=${!this.editable || (this.serverData?.bluetoothSupported !== true && !draft.bluetooth.enabled)}
+              size=${this.spectrum ? 'xl' : undefined}></${this.tags.checkbox}>
+          </div>
+          ${this.renderNotice('warning',
+            'Open Bluetooth access: no pairing or password is required, and BLE link encryption is not required. Any nearby device can read live data and use all dashboard controls, including networking and service settings. Disable Bluetooth when not needed.',
+            'bluetooth-open-warning')}
+          <div class="hint">Keeps Wi-Fi available and your phone's cellular data active. Load the dashboard over trusted HTTPS in a Web Bluetooth browser (such as Android Chrome); Safari is not supported. Tap Connect Bluetooth and select Sketchatone; no OS settings or pairing mode is needed. One connected Bluetooth peer per adapter is supported. Restoring disabled Pi Bluetooth hardware may require a reboot.</div>
+          ${this.serverData?.bluetoothReason ? html`<div class="hint">${this.serverData.bluetoothReason}</div>` : nothing}
+        </fieldset>
+      ` : nothing}
 
       <fieldset>
         <legend>Wi-Fi</legend>
@@ -730,7 +764,7 @@ export class NetworkSettingsPanel extends LitElement {
         </div>
       </div>
       ${this.spectrum ? confirmationDialog(this.confirmingApply, 'Apply network settings?',
-        'The device may disconnect while switching Wi-Fi, hotspot, or USB networking. You may need to rejoin the device on a different network.',
+        'The device may disconnect while switching Wi-Fi, hotspot, USB networking, or disabling Bluetooth. You may need to reconnect using another transport. Restoring disabled Bluetooth hardware may require a reboot.',
         'Apply', () => { this.confirmingApply = false; this.apply(true); },
         () => { this.confirmingApply = false; }, this.renderRoot.querySelector<HTMLElement>('.apply')) : nothing}
     `;

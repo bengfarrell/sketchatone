@@ -34,11 +34,17 @@ export interface UsbNetworkConfig {
   enabled: boolean;
 }
 
+export interface BluetoothConfig {
+  enabled: boolean;
+}
+
 /** Network config as sent by the server. Never contains passwords. */
 export interface PublicNetworkConfig {
   enabled: boolean;
   wifi: PublicWifiConfig;
   usb: UsbNetworkConfig;
+  /** Optional for compatibility with servers predating BLE support. Independent of enabled. */
+  bluetooth?: BluetoothConfig;
 }
 
 /**
@@ -70,6 +76,7 @@ export interface SubmittedNetworkConfig {
     hotspot: SubmittedHotspotConfig;
   };
   usb: UsbNetworkConfig;
+  bluetooth?: BluetoothConfig;
 }
 
 /** Payload of the server `network-settings` message. */
@@ -79,6 +86,8 @@ export interface NetworkSettingsData {
   revision: string;
   supported: boolean;
   reason?: string;
+  bluetoothSupported?: boolean;
+  bluetoothReason?: string;
 }
 
 /** Payload of the server `network-status` message. Unknown fields are tolerated. */
@@ -100,6 +109,7 @@ export interface NetworkStatusData {
   /** True while the server is applying settings. */
   busy?: boolean;
   usb?: Record<string, unknown>;
+  bluetooth?: { enabled?: boolean; mode?: string; error?: string | null; message?: string; rebootRequired?: boolean };
   message?: string;
   error?: string | null;
   [key: string]: unknown;

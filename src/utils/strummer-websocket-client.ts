@@ -6,6 +6,7 @@
  */
 
 import { EventEmitter } from './event-emitter.js';
+import { BluetoothTransport } from './bluetooth-transport.js';
 import type {
   TabletEventData,
   StrumEventData,
@@ -138,6 +139,9 @@ export function getDefaultWebSocketUrl(page: Pick<URL, 'protocol' | 'hostname'>)
  */
 export class StrummerWebSocketClient extends EventEmitter {
   private ws: WebSocket | null = null;
+  private bluetooth: BluetoothTransport | null = null;
+  private _transport: 'websocket' | 'bluetooth' = 'websocket';
+  private bluetoothGeneration = 0;
   private url: string;
   private autoReconnect: boolean;
   private reconnectDelay: number;
@@ -176,6 +180,10 @@ export class StrummerWebSocketClient extends EventEmitter {
   get connectionState(): ConnectionState {
     return this._connectionState;
   }
+
+  get transport(): 'websocket' | 'bluetooth' { return this._transport; }
+
+  get bluetoothDeviceName(): string | null { return this.bluetooth?.name ?? null; }
 
   /**
    * Get the server config (available after connection)
@@ -240,6 +248,12 @@ export class StrummerWebSocketClient extends EventEmitter {
    * @param url Optional URL to connect to (overrides the constructor URL)
    */
   connect(url?: string): void {
+    if (this._transport === 'bluetooth') {
+      const autoReconnect = this.autoReconnect;
+      this.disconnect();
+      this.autoReconnect = autoReconnect;
+    }
+    this._transport = 'websocket';
     if (url) {
       this.url = url;
     }
@@ -251,14 +265,16 @@ export class StrummerWebSocketClient extends EventEmitter {
     this.setConnectionState('connecting');
     
     try {
-      this.ws = new WebSocket(this.url);
+      const ws = this.ws = new WebSocket(this.url);
       
       this.ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.reconnectAttempts = 0;
         this.setConnectionState('connected');
       };
 
       this.ws.onclose = () => {
+        if (this.ws !== ws) return;
         if (this.pendingNetworkRequests.size > 0) {
           // A network apply may have been accepted just before the link dropped.
           this.pendingNetworkRequests.clear();
@@ -269,12 +285,14 @@ export class StrummerWebSocketClient extends EventEmitter {
       };
 
       this.ws.onerror = (event) => {
+        if (this.ws !== ws) return;
         const error = new Error('WebSocket error');
         this.emit<Error>('error', error);
         this.setConnectionState('error');
       };
 
       this.ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         this.handleMessage(event.data);
       };
     } catch (error) {
@@ -284,17 +302,60 @@ export class StrummerWebSocketClient extends EventEmitter {
     }
   }
 
+  async connectBluetooth(selectDevice = true, preferSaved = true): Promise<void> {
+    if (selectDevice) {
+      this.disconnect();
+      this._transport = 'bluetooth';
+      this.bluetooth = new BluetoothTransport(
+        message => this.handleMessage(message),
+        () => {
+          if (this.pendingNetworkRequests.size > 0) {
+            this.pendingNetworkRequests.clear();
+            this.extendReconnectWindow();
+          }
+          this.setConnectionState('disconnected');
+          this.scheduleReconnect();
+        },
+        error => this.emit<Error>('error', error),
+      );
+    }
+    const bluetooth = this.bluetooth;
+    if (!bluetooth || this._transport !== 'bluetooth') return;
+    const generation = ++this.bluetoothGeneration;
+    this.setConnectionState('connecting');
+    try {
+      const connected = await bluetooth.connect(selectDevice, preferSaved);
+      if (!connected || generation !== this.bluetoothGeneration) return;
+      this.reconnectAttempts = 0;
+      this.setConnectionState('connected');
+      this.setAutoReconnect(true);
+    } catch (error) {
+      if (generation !== this.bluetoothGeneration) return;
+      this.setConnectionState('error');
+      this.emit<Error>('error', error instanceof Error ? error : new Error(String(error)));
+      if (!selectDevice) this.scheduleReconnect();
+    }
+  }
+
   /**
    * Disconnect from the WebSocket server
    */
   disconnect(): void {
+    ++this.bluetoothGeneration;
     this.autoReconnect = false; // Prevent auto-reconnect
     this.cancelReconnect();
     
     if (this.ws) {
-      this.ws.close();
+      const ws = this.ws;
       this.ws = null;
+      ws.close();
     }
+    this.bluetooth?.disconnect();
+    this.pendingNetworkRequests.clear();
+    this._networkSettings = null;
+    this._networkStatus = null;
+    this._config = null;
+    this._deviceStatus = null;
     
     this.setConnectionState('disconnected');
   }
@@ -565,6 +626,20 @@ export class StrummerWebSocketClient extends EventEmitter {
   }
 
   private send(message: ClientMessage): void {
+    if (this._transport === 'bluetooth') {
+      if (!this.isConnected || !this.bluetooth) {
+        this.emit<Error>('error', new Error('Bluetooth is not connected.'));
+        return;
+      }
+      const bluetooth = this.bluetooth;
+      const generation = this.bluetoothGeneration;
+      void bluetooth.send(JSON.stringify(message)).catch(error => {
+        if (generation !== this.bluetoothGeneration || this._transport !== 'bluetooth') return;
+        this.emit<Error>('error', error instanceof Error ? error : new Error(String(error)));
+        this.disconnect();
+      });
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(message));
     }
@@ -575,6 +650,10 @@ export class StrummerWebSocketClient extends EventEmitter {
       const message = JSON.parse(data);
 
       switch (message.type) {
+        case 'ble-error':
+          this.emit<Error>('error', new Error(typeof message.error === 'string' ? message.error : 'Bluetooth transfer failed.'));
+          this.disconnect();
+          break;
         case 'tablet-data':
           // Server sends combined tablet+strum data with type 'tablet-data'
           // The data is spread directly into the message, not nested under 'data'
@@ -667,6 +746,10 @@ export class StrummerWebSocketClient extends EventEmitter {
               revision: typeof message.data.revision === 'string' ? message.data.revision : '',
               supported: message.data.supported === true,
               reason: typeof message.data.reason === 'string' ? message.data.reason : undefined,
+              ...(typeof message.data.bluetoothSupported === 'boolean'
+                ? { bluetoothSupported: message.data.bluetoothSupported } : {}),
+              ...(typeof message.data.bluetoothReason === 'string'
+                ? { bluetoothReason: message.data.bluetoothReason } : {}),
             };
             this.emit<NetworkSettingsData>('network-settings', this._networkSettings);
           }
@@ -723,7 +806,8 @@ export class StrummerWebSocketClient extends EventEmitter {
           break;
       }
     } catch (error) {
-      console.error('Failed to parse WebSocket message:', error);
+      console.error('Failed to process server message:', error);
+      this.emit<Error>('error', error instanceof Error ? error : new Error(String(error)));
     }
   }
 
@@ -765,7 +849,8 @@ export class StrummerWebSocketClient extends EventEmitter {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectAttempts++;
       console.log(`Reconnecting... (attempt ${this.reconnectAttempts})`);
-      this.connect();
+      if (this._transport === 'bluetooth') void this.connectBluetooth(false);
+      else this.connect();
     }, this.reconnectDelay);
   }
 

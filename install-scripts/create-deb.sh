@@ -181,7 +181,7 @@ Version: $VERSION
 Section: sound
 Priority: optional
 Architecture: $ARCH
-Depends: python3 (>= 3.11), python3-venv, python3-rtmidi, python3-evdev, libhidapi-hidraw0, libhidapi-dev, libusb-1.0-0-dev, libudev-dev, pkg-config, libasound2, libasound2-dev, python3-dev, build-essential, network-manager, dnsmasq-base, wpasupplicant, iptables
+Depends: python3 (>= 3.11), python3-venv, python3-rtmidi, python3-evdev, libhidapi-hidraw0, libhidapi-dev, libusb-1.0-0-dev, libudev-dev, pkg-config, libasound2, libasound2-dev, python3-dev, build-essential, network-manager, dnsmasq-base, wpasupplicant, iptables, bluez (>= 5.66), rfkill
 Maintainer: Sketchatone Project
 Description: MIDI Strummer for Drawing Tablets
  Sketchatone converts drawing tablet input into expressive MIDI output,
@@ -235,7 +235,7 @@ HIDAPI_WITH_HIDRAW=1 "$PYTHON" -m pip install \
     --no-binary hidapi --force-reinstall --no-cache-dir \
     --no-build-isolation 'hidapi>=0.14.0'
 # Resolve every required dependency (including pyusb) from the manifest.
-"$PYTHON" -m pip install --upgrade -e /opt/sketchatone/python
+"$PYTHON" -m pip install --upgrade -e '/opt/sketchatone/python[bluetooth]'
 "$PYTHON" -c 'import websockets, hid, inquirer, colorama, cryptography, rtmidi, evdev, usb.core'
 
 # Install the service only after all required dependencies are ready.

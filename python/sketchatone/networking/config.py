@@ -27,6 +27,7 @@ def _default_config() -> dict[str, Any]:
             },
         },
         "usb": {"enabled": False},
+        "bluetooth": {"enabled": False},
     }
 
 
@@ -175,6 +176,13 @@ class NetworkConfigStore:
 
         if "enabled" in usb_input:
             merged["usb"]["enabled"] = self._boolean(usb_input["enabled"], "usb.enabled")
+        bluetooth_input = submitted.get("bluetooth", {})
+        if not isinstance(bluetooth_input, dict):
+            raise ValueError("bluetooth must be an object")
+        if "enabled" in bluetooth_input:
+            merged["bluetooth"]["enabled"] = self._boolean(
+                bluetooth_input["enabled"], "bluetooth.enabled"
+            )
 
         return self._validated_config(merged)
 
@@ -267,6 +275,12 @@ class NetworkConfigStore:
         except ipaddress.AddressValueError as error:
             raise ValueError("wifi.hotspot.address must be an IPv4 interface address") from error
         merged["usb"]["enabled"] = cls._boolean(raw_usb.get("enabled", False), "usb.enabled")
+        bluetooth = raw.get("bluetooth", {})
+        if not isinstance(bluetooth, dict):
+            raise ValueError("bluetooth must be an object")
+        merged["bluetooth"] = {
+            "enabled": cls._boolean(bluetooth.get("enabled", False), "bluetooth.enabled")
+        }
         return merged
 
     def _write_private(self, config: dict[str, Any]) -> None:
