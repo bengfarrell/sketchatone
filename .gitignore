@@ -1,4 +1,5 @@
 /.idea
+.DS_Store
 /node_modules
 /dist
 /coverage
@@ -42,5 +43,4 @@ python/build/
 python/*.egg-info/
 python/.mypy_cache/
 python/.ruff_cache/
-
 

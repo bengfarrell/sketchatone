@@ -13,6 +13,7 @@ import {
   StrummerWebSocketClient,
   getSharedStrummerClient,
   resetSharedStrummerClient,
+  getDefaultWebSocketUrl,
   type ConnectionState,
 } from '../../src/utils/strummer-websocket-client.js';
 import type {
@@ -114,6 +115,15 @@ describe('StrummerWebSocketClient', () => {
   });
 
   describe('constructor', () => {
+    it.each([
+      ['http://sketchatone.local', 'ws://sketchatone.local:8081'],
+      ['https://sketchatone.local', 'wss://sketchatone.local:8082'],
+      ['https://sketchatone.local:8443/system?source=test', 'wss://sketchatone.local:8082'],
+      ['http://[::1]:3000/perform', 'ws://[::1]:8081'],
+    ])('matches the same host and WebSocket port for %s', (pageUrl, expected) => {
+      expect(getDefaultWebSocketUrl(new URL(pageUrl))).toBe(expected);
+    });
+
     it('should create with default options', () => {
       const client = new StrummerWebSocketClient();
       expect(client.connectionState).toBe('disconnected');
@@ -191,6 +201,23 @@ describe('StrummerWebSocketClient', () => {
   });
 
   describe('auto-reconnect', () => {
+    it('can cancel a pending retry and re-enable retries after a successful connection', () => {
+      const client = new StrummerWebSocketClient({ reconnectDelay: 1000 });
+      client.connect();
+      mockWebSocketInstances[0].simulateClose();
+      client.setAutoReconnect(false);
+      vi.advanceTimersByTime(5000);
+      expect(mockWebSocketInstances).toHaveLength(1);
+      client.connect('wss://manual:9443');
+      mockWebSocketInstances[1].simulateOpen();
+      client.setAutoReconnect(true);
+      mockWebSocketInstances[1].simulateClose();
+      vi.advanceTimersByTime(1000);
+      expect(mockWebSocketInstances).toHaveLength(3);
+      expect(mockWebSocketInstances[2].url).toBe('wss://manual:9443');
+      client.cleanup();
+    });
+
     it('should auto-reconnect on disconnect', () => {
       const client = new StrummerWebSocketClient({
         autoReconnect: true,
@@ -302,6 +329,33 @@ describe('StrummerWebSocketClient', () => {
   });
 
   describe('tablet events', () => {
+    it('sends a correlated USB rescan request and emits its result', () => {
+      const client = new StrummerWebSocketClient();
+      const result = vi.fn();
+      client.on('rescan-usb-devices-result', result);
+      client.connect();
+      const socket = mockWebSocketInstances[0];
+      socket.simulateOpen();
+      client.rescanUsbDevices('scan-1');
+      expect(socket.getSentMessages()).toContain(JSON.stringify({
+        type: 'rescan-usb-devices', requestId: 'scan-1',
+      }));
+      const data = { requestId: 'scan-1', success: false, message: 'Keyboard: Permission denied.' };
+      socket.simulateMessage({ type: 'rescan-usb-devices-result', data });
+      expect(result).toHaveBeenCalledWith(data);
+      client.cleanup();
+    });
+
+    it.each(['press', 'release', 'hold'] as const)('sends configured web button %s triggers', trigger => {
+      const client = new StrummerWebSocketClient();
+      client.connect();
+      const socket = mockWebSocketInstances[0];
+      socket.simulateOpen();
+      client.triggerButton('key:7', trigger);
+      expect(socket.getSentMessages()).toContain(JSON.stringify({ type: 'trigger-button', button: 'key:7', trigger }));
+      client.cleanup();
+    });
+
     it('should emit tablet events', () => {
       const client = new StrummerWebSocketClient();
       const callback = vi.fn();

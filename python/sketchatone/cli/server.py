@@ -16,10 +16,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import hashlib
+import hmac
 import json
 import math
 import re
 import signal
+import secrets
 import socket
 import sys
 import os
@@ -30,6 +33,7 @@ import ssl
 import logging
 import subprocess
 from dataclasses import dataclass, field
+from concurrent.futures import Future
 from typing import Optional, Dict, Any, List, Set, Callable, Union
 from urllib.parse import unquote
 
@@ -68,7 +72,7 @@ def get_local_ip() -> Optional[str]:
 def generate_self_signed_cert(cert_file: str, key_file: str) -> bool:
     """
     Generate a self-signed SSL certificate for HTTPS support.
-    Used for captive portal detection on Android 10+.
+    Used for encrypted web dashboard and WebSocket connections.
 
     Returns True if certificate was generated or already exists.
     """
@@ -530,7 +534,7 @@ class StrummerWebSocketServer:
     def __init__(
         self,
         strummer_config_path: Optional[str] = None,
-        ws_port: int = 8081,
+        ws_port: Optional[int] = 8081,
         wss_port: Optional[int] = None,
         http_port: Optional[int] = None,
         https_port: Optional[int] = None,
@@ -543,7 +547,8 @@ class StrummerWebSocketServer:
         midi_port: Optional[Union[str, int]] = None,
         note_duration: Optional[float] = None,
         jack_client_name: Optional[str] = None,
-        jack_auto_connect: Optional[str] = None
+        jack_auto_connect: Optional[str] = None,
+        network_config_path: Optional[str] = None,
     ):
         self.ws_port = ws_port
         self.wss_port = wss_port
@@ -551,6 +556,21 @@ class StrummerWebSocketServer:
         self.https_port = https_port
         self.poll_ms = poll_ms
         self.dev_mode = dev_mode
+        self._network_store = None
+        self._network_manager = None
+        self._bluetooth_manager = None
+        self._network_apply_task = None
+        if network_config_path:
+            from ..networking import NetworkConfigStore, NetworkManager
+            self._network_store = NetworkConfigStore(network_config_path)
+            self._network_store.load()
+            self._network_manager = NetworkManager(
+                self._network_store, on_status=self._network_status_changed,
+            )
+            from ..networking.ble import BluetoothManager
+            self._bluetooth_manager = BluetoothManager(
+                self._network_store, self._handle_client, self._bluetooth_status_changed,
+            )
 
         # ---- Perf instrumentation ----------------------------------------
         # Initialised first so callbacks fired during the rest of __init__
@@ -649,6 +669,8 @@ class StrummerWebSocketServer:
 
         # TabletClient composition (initialized when a device is discovered)
         self.tablet_client: Optional[TabletClient] = None
+        self._tablet_reader_thread: Optional[threading.Thread] = None
+        self._usb_rescan_in_progress = False
 
         # Determine public directory for HTTP server
         # Check environment variable first (for packaged apps), then fall back to relative path
@@ -1241,16 +1263,6 @@ class StrummerWebSocketServer:
                 if line == b'\r\n' or line == b'\n' or not line:
                     break
 
-            # Captive portal detection - respond to connectivity checks
-            # This prevents phones from using mobile data when connected to the hotspot
-            # Common endpoints used by Android, iOS, and other devices
-            url_path = path.split('?')[0]  # Remove query string for checking
-            if url_path in ('/generate_204', '/gen_204', '/connecttest.txt', '/success.txt'):
-                writer.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                await writer.drain()
-                writer.close()
-                return
-
             # Only handle GET requests
             if method != 'GET':
                 response = b'HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n'
@@ -1258,8 +1270,8 @@ class StrummerWebSocketServer:
                 await writer.drain()
                 return
 
-            # Parse path (already done above for captive portal check)
-            if url_path == '/':
+            url_path = path.split('?')[0]
+            if url_path in ('/', '/perform', '/strum-settings', '/system', '/actions', '/chords', '/panels'):
                 url_path = '/index.html'
 
             # Security: prevent directory traversal
@@ -1685,7 +1697,20 @@ class StrummerWebSocketServer:
         # Resume event bus when first client connects
         if len(self.clients) == 1:
             self.event_bus.resume()
-        
+
+        try:
+            await self._send_initial_client_state(websocket)
+            async for message in websocket:
+                await self._handle_client_message(websocket, message)
+        except (websockets.exceptions.ConnectionClosed, ConnectionError):
+            pass
+        finally:
+            self.clients.discard(websocket)
+            print(colored(f'Client disconnected: {client_addr}', Colors.YELLOW))
+            if len(self.clients) == 0:
+                self.event_bus.pause()
+
+    async def _send_initial_client_state(self, websocket) -> None:
         # Send initial config (is_saved_state=True since this is the saved state on connection)
         await websocket.send(json.dumps({
             'type': 'config',
@@ -1695,7 +1720,7 @@ class StrummerWebSocketServer:
         # Send initial status (matching Node.js format)
         import time
         device_name = self._resolve_device_name()
-        connected = self.is_running
+        connected = self.tablet_client is not None
         status_str = 'connected' if connected else 'disconnected'
         message_text = 'Tablet connected' if connected else 'Waiting for tablet...'
         if device_name and connected:
@@ -1719,18 +1744,12 @@ class StrummerWebSocketServer:
             'enabled': self.detecting_device_buttons,
         }))
 
-        try:
-            async for message in websocket:
-                await self._handle_client_message(websocket, message)
-        except websockets.exceptions.ConnectionClosed:
-            pass
-        finally:
-            self.clients.discard(websocket)
-            print(colored(f'Client disconnected: {client_addr}', Colors.YELLOW))
-            
-            # Pause event bus when no clients connected
-            if len(self.clients) == 0:
-                self.event_bus.pause()
+        await websocket.send(json.dumps({
+            'type': 'network-settings', 'data': self._network_settings_snapshot(),
+        }))
+        await websocket.send(json.dumps({
+            'type': 'network-status', 'data': self._network_status_snapshot(),
+        }))
     
     async def _handle_client_message(self, websocket: WebSocketServerProtocol, message: str) -> None:
         """Handle incoming client message"""
@@ -1738,7 +1757,17 @@ class StrummerWebSocketServer:
             data = json.loads(message)
             msg_type = data.get('type')
             
-            if msg_type == 'set-throttle':
+            if msg_type == 'get-network-settings':
+                await websocket.send(json.dumps({
+                    'type': 'network-settings', 'data': self._network_settings_snapshot(),
+                }))
+            elif msg_type == 'get-network-status':
+                await websocket.send(json.dumps({
+                    'type': 'network-status', 'data': self._network_status_snapshot(),
+                }))
+            elif msg_type == 'apply-network-settings':
+                await self._handle_network_settings(websocket, data)
+            elif msg_type == 'set-throttle':
                 # Support both 'throttleMs' (webapp format) and 'throttle' (legacy)
                 throttle = data.get('throttleMs', data.get('throttle', 150))
                 self.event_bus.set_throttle(throttle)
@@ -1754,6 +1783,15 @@ class StrummerWebSocketServer:
 
             elif msg_type == 'apply-config':
                 await self._handle_apply_config(websocket, data)
+
+            elif msg_type == 'trigger-button':
+                button = data.get('button')
+                trigger = data.get('trigger')
+                if (not isinstance(button, str) or trigger not in ('press', 'release', 'hold')
+                        or not self.config.strummer.action_rules.get_rule_for_button_event(button, trigger)):
+                    print(colored('Invalid or unconfigured button trigger', Colors.RED))
+                else:
+                    self.actions.handle_button_event(button, trigger)
 
             elif msg_type == 'update-config':
                 # Handle path-based config updates (like Node.js server)
@@ -1810,6 +1848,9 @@ class StrummerWebSocketServer:
                 # Get available MIDI devices
                 await self._handle_get_midi_devices(websocket)
 
+            elif msg_type == 'rescan-usb-devices':
+                await self._handle_rescan_usb_devices(websocket, data)
+
             elif msg_type == 'restart-service':
                 # Restart the systemd service
                 await self._handle_restart_service(websocket)
@@ -1819,6 +1860,106 @@ class StrummerWebSocketServer:
 
         except json.JSONDecodeError:
             print(colored(f'Invalid JSON message received', Colors.RED))
+
+    def _network_status_snapshot(self) -> Dict[str, Any]:
+        manager = getattr(self, '_network_manager', None)
+        if manager is None:
+            status = {
+                'supported': False, 'mode': 'unmanaged',
+                'message': 'Start the Python server with --network-config PATH to configure networking.',
+            }
+        else:
+            status = dict(manager.status)
+        bluetooth = getattr(self, '_bluetooth_manager', None)
+        status['bluetooth'] = dict(bluetooth.status) if bluetooth else {
+            'enabled': False, 'mode': 'disabled', 'error': None,
+            'message': 'Bluetooth requires a device network configuration path.',
+        }
+        return status
+
+    def _network_settings_snapshot(self) -> Dict[str, Any]:
+        store = getattr(self, '_network_store', None)
+        status = self._network_status_snapshot()
+        from ..networking.ble import bluetooth_support
+        bluetooth_supported, bluetooth_reason = bluetooth_support()
+        capability = {'bluetoothSupported': bluetooth_supported and store is not None}
+        if bluetooth_reason or store is None:
+            capability['bluetoothReason'] = bluetooth_reason or status['message']
+        if store is None:
+            return {**capability, 'supported': False, 'reason': status['message'],
+                    'revision': '', 'settings': None}
+        if not hasattr(self, '_network_revision_key'):
+            self._network_revision_key = secrets.token_bytes(32)
+        revision = hmac.new(
+            self._network_revision_key,
+            json.dumps(store.config, sort_keys=True, separators=(',', ':')).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        return {
+            **capability,
+            'supported': status.get('supported', False),
+            'reason': status.get('message', ''),
+            'revision': revision, 'settings': store.public_config(),
+        }
+
+    async def _network_status_changed(self, status: Dict[str, Any]) -> None:
+        await self._broadcast_to_all_clients(json.dumps({
+            'type': 'network-status', 'data': self._network_status_snapshot(),
+        }))
+
+    async def _bluetooth_status_changed(self, status: Dict[str, Any]) -> None:
+        await self._network_status_changed(status)
+
+    async def _handle_network_settings(self, websocket, message) -> None:
+        result = {'requestId': message.get('requestId'), 'success': False}
+        manager = getattr(self, '_network_manager', None)
+        store = getattr(self, '_network_store', None)
+        try:
+            snapshot = self._network_settings_snapshot()
+            if manager is None or store is None:
+                raise ValueError(snapshot.get('reason') or 'Network management is unavailable.')
+            # A Bluetooth-only edit is valid without nmcli, including disabling
+            # a saved setting on a machine whose optional dependency is missing.
+            submitted = message.get('settings')
+            if not snapshot['supported']:
+                candidate = store.validate(submitted)
+                current = store.config
+                if any(candidate[key] != current[key] for key in ('enabled', 'wifi', 'usb')):
+                    raise ValueError(snapshot.get('reason') or 'Network management is unavailable.')
+            if manager.busy or (self._network_apply_task and not self._network_apply_task.done()):
+                raise ValueError('Network settings are already being applied. Wait before retrying.')
+            if not isinstance(message.get('requestId'), str) or not message['requestId']:
+                raise ValueError('A request ID is required.')
+            # Reload external JSON edits before comparing the client's revision.
+            store.load()
+            if message.get('revision') != self._network_settings_snapshot()['revision']:
+                raise ValueError('Network settings changed. Reload them before applying.')
+            store.save(message.get('settings'))
+            saved = self._network_settings_snapshot()
+            result.update(success=True, settings=saved['settings'], revision=saved['revision'])
+        except (ValueError, OSError) as error:
+            # Filesystem errors may contain paths, but never include submitted settings.
+            result['error'] = str(error)
+            await websocket.send(json.dumps({'type': 'network-settings-result', 'data': result}))
+            return
+
+        # Once saved, apply even if the requesting browser disconnects before its acknowledgement.
+        self._network_apply_task = asyncio.create_task(self._apply_network_settings_later())
+        await websocket.send(json.dumps({'type': 'network-settings-result', 'data': result}))
+        await self._broadcast_to_all_clients(json.dumps({
+            'type': 'network-settings', 'data': saved,
+        }))
+
+    async def _apply_network_settings_later(self) -> None:
+        await asyncio.sleep(0.5)
+        bluetooth = getattr(self, '_bluetooth_manager', None)
+        if bluetooth is not None:
+            await bluetooth.apply()
+        # BLE remains independent of NetworkManager availability/failure.
+        try:
+            await self._network_manager.apply()
+        except RuntimeError as error:
+            print(colored(f'Network settings apply failed: {error}', Colors.RED))
     
     async def _handle_apply_config(self, websocket, message) -> None:
         result = {'requestId': message.get('requestId'), 'success': False}
@@ -2540,6 +2681,60 @@ class StrummerWebSocketServer:
         if loopback_input_port_ids:
             print(colored(f'[MIDI Devices] !! Loopback detected on input port ids: {loopback_input_port_ids}', Colors.YELLOW))
         return data
+
+    async def _handle_rescan_usb_devices(self, websocket, message) -> None:
+        request_id = message.get('requestId')
+        result = {'requestId': request_id, 'success': False, 'message': ''}
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
+            result['message'] = 'Invalid USB rescan request ID.'
+        elif self._usb_rescan_in_progress or getattr(self, '_applying_config', False):
+            result['message'] = 'A device rescan or configuration apply is already in progress.'
+        else:
+            self._usb_rescan_in_progress = True
+            result['success'] = True
+            messages = []
+
+            async def scan(label, operation):
+                try:
+                    messages.append(f'{label}: {await operation()}')
+                except Exception as error:
+                    result['success'] = False
+                    messages.append(f'{label}: {error}')
+                    print(colored(f'[USB Rescan] {label}: {error}', Colors.RED))
+
+            async def keyboards():
+                if not self.keyboard_listener:
+                    return 'Keyboard input is disabled.'
+                return await asyncio.to_thread(
+                    self.keyboard_listener.rescan, self.keyboard_button_states.clear,
+                )
+
+            async def tablet():
+                if self.dev_mode:
+                    return 'Tablet discovery is disabled in dev mode.'
+                if self.tablet_client is not None:
+                    return 'Tablet is already connected.'
+                if self._tablet_reader_thread is not None and self._tablet_reader_thread.is_alive():
+                    return 'Tablet discovery is already running.'
+                scan_result = Future()
+                self._start_tablet_reader(scan_result)
+                return await asyncio.wrap_future(scan_result)
+
+            async def midi():
+                devices = await asyncio.to_thread(self._get_midi_devices_data)
+                await websocket.send(json.dumps({'type': 'midi-devices', 'data': devices}))
+                return 'Device list refreshed; connections unchanged.'
+
+            try:
+                await scan('Keyboard', keyboards)
+                await scan('Tablet', tablet)
+                await scan('MIDI', midi)
+                result['message'] = ' '.join(messages)
+            finally:
+                self._usb_rescan_in_progress = False
+        if not result['success']:
+            print(colored(f'[USB Rescan] {result["message"]}', Colors.RED))
+        await websocket.send(json.dumps({'type': 'rescan-usb-devices-result', 'data': result}))
 
     async def _handle_get_midi_devices(self, websocket: WebSocketServerProtocol) -> None:
         """Handle get-midi-devices request - returns available MIDI input and output ports."""
@@ -3370,16 +3565,26 @@ class StrummerWebSocketServer:
         # Start reading tablet data in a separate thread (unless in dev mode)
         if not self.dev_mode:
             self.is_running = True
-            tablet_thread = threading.Thread(target=self._run_tablet_reader, daemon=True)
-            tablet_thread.start()
+            self._start_tablet_reader()
 
         # Keep server running
         try:
+            if self._bluetooth_manager is not None:
+                await self._bluetooth_manager.apply()
+            if self._network_manager is not None:
+                await self._network_manager.start()
             await asyncio.Future()  # Run forever
         except asyncio.CancelledError:
             pass
         finally:
             print(colored('Cleaning up servers...', Colors.GRAY))
+            if self._network_apply_task is not None:
+                self._network_apply_task.cancel()
+                await asyncio.gather(self._network_apply_task, return_exceptions=True)
+            if self._bluetooth_manager is not None:
+                await self._bluetooth_manager.stop()
+            if self._network_manager is not None:
+                await self._network_manager.stop()
             # Stop keyboard listener
             if self.keyboard_listener:
                 self.keyboard_listener.stop()
@@ -3445,7 +3650,15 @@ class StrummerWebSocketServer:
             shutdown_scheduler()
             print(colored('✓ Note scheduler stopped', Colors.GREEN))
 
-    def _run_tablet_reader(self) -> None:
+    def _start_tablet_reader(self, scan_result: Optional[Future] = None) -> None:
+        if self._tablet_reader_thread is not None and self._tablet_reader_thread.is_alive():
+            return
+        self._tablet_reader_thread = threading.Thread(
+            target=self._run_tablet_reader, args=(scan_result,), daemon=True,
+        )
+        self._tablet_reader_thread.start()
+
+    def _run_tablet_reader(self, scan_result: Optional[Future] = None) -> None:
         """Discover a TabletClient and drive its lifecycle from a worker thread.
 
         Runs until ``self.is_running`` becomes False. When ``poll_ms`` is set,
@@ -3453,6 +3666,13 @@ class StrummerWebSocketServer:
         exits the thread if no device is found.
         """
         poll_interval = (self.poll_ms or 2000) / 1000.0
+        def report(message=None, error=None):
+            if scan_result is not None and not scan_result.done():
+                if error is not None:
+                    scan_result.set_exception(error)
+                else:
+                    scan_result.set_result(message)
+
         while self.is_running:
             if self.tablet_client is None:
                 notified = {'flag': False}
@@ -3468,6 +3688,7 @@ class StrummerWebSocketServer:
                         client = TabletClient.discover()
                         if client is None:
                             print(colored('No tablet device found', Colors.RED))
+                            report('No tablet found.')
                             return
                     else:
                         client = wait_for_device(
@@ -3476,6 +3697,9 @@ class StrummerWebSocketServer:
                         )
                 except Exception as e:
                     print(colored(f'Discovery error: {e}', Colors.RED))
+                    report(error=e)
+                    if self.poll_ms is None:
+                        return
                     time.sleep(poll_interval)
                     continue
 
@@ -3499,12 +3723,15 @@ class StrummerWebSocketServer:
                             _aux.perf_hook = self._perf.mark_now
                 except Exception as e:
                     print(colored(f'Tablet reader error: {e}', Colors.RED))
+                    report(error=e)
                     import traceback
                     traceback.print_exc()
                     try:
                         client.stop()
                     except Exception:
                         pass
+                    if self.poll_ms is None:
+                        return
                     time.sleep(poll_interval)
                     continue
 
@@ -3514,8 +3741,10 @@ class StrummerWebSocketServer:
                 print(colored(f'  Aux buttons: {caps.aux_button_count}, pen buttons: {caps.pen_button_count}', Colors.GRAY))
                 self.broadcast_status(True, caps.name)
                 self.broadcast_config(False)
+                report('Tablet connected.')
 
             time.sleep(0.1)
+        report(error=RuntimeError('Server stopped before tablet discovery completed.'))
 
 
 def main():
@@ -3535,26 +3764,25 @@ def main():
     parser.add_argument(
         '--ws-port',
         type=int,
-        default=8081,
-        help='WebSocket server port (default: 8081)'
+        help='WebSocket server port (disabled without config)'
     )
 
     parser.add_argument(
         '--wss-port',
         type=int,
-        help='Secure WebSocket server port with SSL (optional)'
+        help='Secure WebSocket server port with SSL (default without config: 8082)'
     )
 
     parser.add_argument(
         '--http-port',
         type=int,
-        help='HTTP server port for serving webapps (optional)'
+        help='HTTP server port for serving webapps (disabled without config)'
     )
 
     parser.add_argument(
         '--https-port',
         type=int,
-        help='HTTPS server port for captive portal detection on Android 10+ (optional)'
+        help='HTTPS server port for serving webapps (default without config: 443)'
     )
 
     parser.add_argument(
@@ -3623,6 +3851,12 @@ def main():
     )
 
     parser.add_argument(
+        '--network-config',
+        metavar='PATH',
+        help='Separate device networking JSON file (Linux NetworkManager; disabled by default)',
+    )
+
+    parser.add_argument(
         '--no-http',
         action='store_true',
         dest='no_http',
@@ -3663,17 +3897,17 @@ def main():
         sys.exit(0)
 
     # Resolve effective server settings (CLI args take precedence over config file)
-    effective_ws_port = args.ws_port if args.ws_port != 8081 else (
-        config.ws_port if config and config.ws_port else 8081
+    effective_ws_port = args.ws_port if args.ws_port is not None else (
+        config.ws_port if config else None
     )
     effective_wss_port = args.wss_port or (
-        config.wss_port if config and hasattr(config, 'wss_port') else None
+        config.wss_port if config else 8082
     )
     effective_http_port = None if args.no_http else (
         args.http_port or (config.http_port if config else None)
     )
     effective_https_port = None if args.no_https else (
-        args.https_port or (config.https_port if config and hasattr(config, 'https_port') else None)
+        args.https_port or (config.https_port if config else 443)
     )
     effective_throttle = args.throttle if args.throttle != 150 else (
         config.ws_message_throttle if config else 150
@@ -3712,6 +3946,7 @@ def main():
         throttle_ms=effective_throttle,
         poll_ms=effective_poll,
         dev_mode=args.dev,
+        network_config_path=args.network_config,
         # MIDI options
         use_jack=args.jack if args.jack else None,
         midi_channel=args.channel - 1 if args.channel is not None else None,  # Convert 1-16 to 0-15

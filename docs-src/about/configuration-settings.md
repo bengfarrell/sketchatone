@@ -37,7 +37,7 @@ Every input is checked for JSON syntax and supported structure, including nested
 types, arrays, known fields, enums and common numeric ranges. Errors appear inline;
 invalid drafts are never sent to the server.
 
-**Apply** sends one complete replacement to either the Node or Python server.
+**Apply** sends one complete replacement to the backend server.
 The server validates again using its configuration loader, refreshes musical settings,
 notes, action rules, pitch/harmonic context, MIDI routing and throttle, and autosaves
 the currently loaded file. Omitted settings reset to server defaults; this is not a
@@ -147,11 +147,7 @@ configs/
 
 **Via Command Line:**
 ```bash
-# Node.js
-npm run server -- -s configs/ballad.json
-
-# Python
-python -m sketchatone.cli.server -s configs/ballad.json
+python -m sketchatone.cli.server -c configs/ballad.json
 ```
 
 **Via File System (Raspberry Pi):**
@@ -551,8 +547,6 @@ Selects which MIDI system to use:
 - **`"rtmidi"`** (default): Uses ALSA on Linux, CoreMIDI on macOS, Windows MIDI on Windows. Best for general use.
 - **`"jack"`**: Uses JACK Audio Connection Kit. Required for Zynthian and other JACK-based systems. Only available in Python server.
 
-**Note:** The Node.js server only supports `"rtmidi"`. If using JACK, you must use the Python server.
-
 ### midi_output_id and midi_input_id
 
 MIDI port selection supports multiple formats:
@@ -629,7 +623,7 @@ Server configuration.
 
 ### HTTPS and WSS Support
 
-HTTPS and secure WebSocket (WSS) support is provided for **Android 10+ captive portal detection**. When a device connects to a WiFi hotspot, Android checks for internet connectivity by requesting specific endpoints. Sketchatone responds to these requests to prevent the device from switching to mobile data.
+HTTPS and secure WebSocket (WSS) provide encrypted access to the web dashboard and its live connection. They do not provide internet connectivity or control whether a phone uses Wi-Fi or cellular data.
 
 **HTTPS Configuration:**
 ```json
@@ -649,19 +643,168 @@ HTTPS and secure WebSocket (WSS) support is provided for **Android 10+ captive p
 - Valid for 10 years
 - Browser warnings are expected (self-signed)
 
-**Captive Portal Endpoints:**
-The server responds to the following endpoints with `204 No Content`:
-- `/generate_204` (Android)
-- `/gen_204` (Alternative Android)
-- `/connecttest.txt` (Windows)
-- `/success.txt` (iOS)
+**Local-only networks:**
+Sketchatone serves application files without intercepting operating-system connectivity checks or reporting that an isolated network has internet access. Whether a phone keeps cellular internet active alongside a local Wi-Fi connection depends on the phone and its network settings.
 
 **Use Cases:**
-- **Raspberry Pi WiFi Hotspot**: Enable HTTPS/WSS to prevent Android devices from using mobile data
+- **Raspberry Pi WiFi Hotspot**: Access the dashboard over a hotspot configured by the operating system
 - **Development**: Use HTTP/WS only (simpler, no certificate warnings)
-- **Production Hotspot**: Use HTTPS/WSS for better Android compatibility
+- **Encrypted access**: Use HTTPS/WSS when secure browser connections are needed
 
 **Note:**
 - Setting ports to `null` disables that server
-- HTTPS requires port 443 or a custom port (certificate warnings on non-standard ports)
+- HTTPS can use port 443 or a custom port; self-signed certificates require browser trust regardless of port
 - WSS requires a separate port from WS (both can run simultaneously)
+
+## Device networking (separate file)
+
+Networking is not a `server` or musical-preset property. The Python web server
+reads it only when started with `--network-config PATH`; the packaged webapp
+service uses `/etc/sketchatone/network.json`. The file may initially be absent:
+source/manual launches default to management off when it is absent. Fresh Pi
+package installs create it with management enabled, import saved autoconnecting
+WPA/WPA2 personal/open Wi-Fi networks, and select always-on startup. The active
+network is first, followed by descending NetworkManager autoconnect priority.
+The fallback defaults are SSID **Sketchatone**, public password **sketchatone**,
+and address `192.168.50.1/24`. Change the password in **System > Networking**.
+An empty list starts the hotspot immediately. Upgrades preserve existing files
+and startup choices, including disabled management.
+
+Example device configuration:
+
+```json
+{
+  "enabled": true,
+  "wifi": {
+    "enabled": true,
+    "interface": "wlan0",
+    "connectionTimeout": 15,
+    "reconnectGrace": 10,
+    "networks": [
+      {
+        "id": "home",
+        "ssid": "Home WiFi",
+        "hidden": false,
+        "password": "replace-with-home-password"
+      },
+      {
+        "id": "phone",
+        "ssid": "My Phone",
+        "hidden": false,
+        "password": "replace-with-phone-hotspot-password"
+      }
+    ],
+    "hotspot": {
+      "ssid": "Sketchatone",
+      "password": "replace-with-device-password",
+      "address": "192.168.50.1/24"
+    }
+  },
+  "usb": {
+    "enabled": true
+  },
+  "bluetooth": {
+    "enabled": false
+  }
+}
+```
+
+List order defines priority. Each Wi-Fi connection attempt has a bounded timeout.
+Success means obtaining a usable IP address, not proving internet connectivity.
+If all configured networks fail, the manager activates its own hotspot. A lost
+Wi-Fi connection gets a reconnect grace period before trying the list again.
+Fallback hotspot mode stays stable until explicitly reapplied; it does not
+repeatedly disconnect clients to search for networks.
+
+USB tethering is independent of Wi-Fi selection. It manages only USB-backed
+Ethernet interfaces, not the Pi's USB MIDI gadget. Phone permissions and tethering
+must be enabled on the phone. It does not guarantee dashboard reachability from
+every phone model.
+
+### Optional Bluetooth dashboard connection
+
+`bluetooth.enabled` defaults to `false` and is independent of the top-level
+`enabled` switch (which manages Wi-Fi/USB). Enable it in **System > Networking**
+and explicitly Apply. Wi-Fi, hotspot recovery, and WebSockets remain available.
+These settings stay in the private device file, not musical presets.
+
+The Python Linux backend uses the Pi 4's built-in BLE radio through BlueZ.
+Bluetooth starts separately from the instrument; startup failures appear in
+Networking status and server logs rather than preventing MIDI/tablet startup.
+If appliance boot trimming disabled Bluetooth hardware, restoring it requires
+a reboot. Only Bluetooth-specific trimming is restored.
+Every enabled Bluetooth startup also runs `rfkill unblock bluetooth` before
+powering on the adapter, clearing saved OS software blocks without unblocking
+Wi-Fi. Hardware blocks cannot be overridden. Failure to clear a software block
+is reported in Networking status and server logs; MIDI/tablet startup continues.
+
+The dashboard offers **Connect Bluetooth** when the browser exposes Web Bluetooth
+in a secure context. Use Android Chrome with trusted HTTPS, or localhost during
+development. Safari/iPhone and browsers without the API do not show the option.
+Browser capability, not the user-agent string, determines availability.
+BLE access is intentionally open once enabled: no OS pairing, trusted-device
+list, pairing agent, pairing window, or password is required. One connected
+Bluetooth peer per Pi adapter is supported.
+
+**Any nearby device can read live data and use all dashboard commands, including
+network configuration and service administration. BLE link encryption is not
+required, so data and commands may travel unencrypted.** Browser device permission
+is not server authentication. HTTPS protects downloading the web app, not BLE
+traffic. Disable Bluetooth when not needed. Application authentication/passwords
+are not implemented.
+
+The Pi package installs BlueZ (5.66 or newer), `rfkill`, and the Python Bluetooth extra.
+For a source installation on Linux, install BlueZ, `rfkill`, and
+`python -m pip install -e '.[bluetooth]'` from `python/` inside your virtual
+environment. The service needs permission to access BlueZ's system D-Bus;
+the packaged Pi service runs as root. Source installations also need permission
+to change Bluetooth's rfkill state.
+
+Enable BLE, reboot if Networking reports it is required, then tap **Connect
+Bluetooth** in the web app and select Sketchatone. No terminal commands or OS
+Bluetooth Settings are needed to pair a phone. Browser permission prompts still
+apply. Wi-Fi is not needed to establish or reuse a BLE connection after enabling
+the feature.
+
+When upgrading an older paired-only BLE server, restart the updated Python
+backend so BlueZ re-registers the open GATT characteristics. Updating only the
+hosted web app does not change the Pi's pairing policy. Existing OS bonds do not
+need to be removed; a never-paired phone can also connect.
+
+BLE carries the existing dashboard commands and event messages, including live
+tablet/strum visualizations. It does not carry audio, serve HTML, or replace the
+Pi's local MIDI engine. Load the web app from a trusted HTTPS host reachable on
+your phone before connecting. An already loaded page can continue over BLE after
+leaving Wi-Fi, but reloading a Pi-hosted page still requires network access to
+the Pi; offline caching is not provided.
+
+Messages are fragmented according to the negotiated ATT payload size, with
+ordered writes, bounded queues, and incomplete-transfer detection. Reconnection
+uses the selected device without reopening the chooser; manually disconnecting
+cancels retries. Visualization smoothness and added Bluetooth boot time must be
+measured on the actual Pi/phone; neither a fixed frame rate nor latency is guaranteed.
+
+### Wi-Fi/USB prerequisites
+
+Linux NetworkManager must be installed and running. The Pi package installs it
+and enables it during fresh provisioning; manual launches must arrange it.
+Only Sketchatone's own connection profiles are created/updated. Explicitly connecting the selected
+Wi-Fi interface can replace its current connection, so use a dedicated appliance
+and keep a recovery route. Management off means no new connection attempts;
+it does not uninstall or disable the operating system's network stack.
+
+Network settings are applied at service startup or through the Network panel's
+explicit Apply action. Direct file edits take effect on restart. When disabled,
+the manager leaves networking alone. In USB-triggered autostart mode, management
+only runs while the Sketchatone service is running; select always-on for boot-time
+access without a tablet.
+
+The settings file and temporary credential files use owner-only permissions.
+Passwords supplied in JSON are plaintext secrets: do not commit or serve this
+file. Browser responses redact passwords and report `passwordSet` instead.
+Omitting a password preserves the stored credential for that network's stable
+`id`; changing the `id` creates a distinct saved-network entry. The fallback
+hotspot must have a valid password. Set a known hotspot password before relying
+on it for headless recovery; replace the public fresh-install password before
+using untrusted networks. Musical preset save/load/import/export never
+contains this device configuration.

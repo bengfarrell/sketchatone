@@ -4,7 +4,10 @@
  * Copied from midi-strummer project
  */
 
-import { LitElement, html, svg } from 'lit';
+import { LitElement, svg } from 'lit';
+
+import { html } from 'lit/static-html.js';
+import { controlTags, fieldValue, numberValue, spectrumFormStyles } from '../../design-system/spectrum-controls.js';
 import { property } from 'lit/decorators.js';
 import { formStyles } from '../../design-system/form-styles.js';
 import { styles } from './curve-visualizer.styles.js';
@@ -20,7 +23,13 @@ export interface CurveConfig {
 }
 
 export class CurveVisualizer extends LitElement {
-    static styles = [formStyles, styles];
+
+  @property({ type: Boolean, reflect: true })
+  spectrum = false;
+
+  private get tags() { return controlTags(this.spectrum); }
+
+    static styles = [formStyles, styles, spectrumFormStyles];
 
     @property({ type: String })
     label = '';
@@ -98,10 +107,10 @@ export class CurveVisualizer extends LitElement {
     }
 
     private handleControlChange(e: Event) {
-        const target = e.target as any;
-        if (target?.value) {
+        const value = fieldValue(e);
+        if (value) {
             this.dispatchEvent(new CustomEvent('control-change', {
-                detail: { parameterKey: this.parameterKey, control: target.value },
+                detail: { parameterKey: this.parameterKey, control: value },
                 bubbles: true, composed: true
             }));
         }
@@ -128,6 +137,11 @@ export class CurveVisualizer extends LitElement {
         }
     }
 
+    private normalizeOutput(config: CurveConfig, value: number): number {
+        const range = config.max - config.min;
+        return range === 0 ? 0.5 : (value - config.min) / range;
+    }
+
     private generateCurvePath(config: CurveConfig, width: number, height: number): string {
         const points: string[] = [];
         const steps = 50;
@@ -135,7 +149,7 @@ export class CurveVisualizer extends LitElement {
         for (let i = 0; i <= steps; i++) {
             const t = i / steps;
             const value = this.calculateOutputValue(config, t);
-            const normalizedValue = (value - config.min) / (config.max - config.min);
+            const normalizedValue = this.normalizeOutput(config, value);
             const x = t * width;
             const y = height - (normalizedValue * height);
             points.push(`${x.toFixed(2)},${y.toFixed(2)}`);
@@ -147,6 +161,7 @@ export class CurveVisualizer extends LitElement {
     render() {
         const graphWidth = 200;
         const graphHeight = 150;
+        const verticalInset = this.spectrum ? 16 : 0;
         const padding = 35;
         const strokeInset = 3;
         const innerWidth = graphWidth - padding * 2;
@@ -161,31 +176,43 @@ export class CurveVisualizer extends LitElement {
 
         // Calculate final output value if we have a hover position
         const outputValue = hoverPosition !== null ? this.calculateOutputValue(this.config, hoverPosition) : null;
+        const controlLabel = this.spectrum && this.label
+            ? `${this.label[0]}${this.label.slice(1).toLowerCase()} controlled by`
+            : 'Controlled by:';
 
         return html`
-                    <svg class="curve-svg" viewBox="0 0 ${graphWidth} ${graphHeight}">
-                        <rect x="${padding}" y="${padding}"
+                    <svg class="curve-svg" role="img" aria-label="${this.label || this.outputLabel} response curve"
+                        viewBox="0 ${verticalInset} ${graphWidth} ${graphHeight - verticalInset * 2}">
+                        <desc>Maps normalized input from 0 to 1 to ${this.outputLabel.toLowerCase()} from ${this.config.min} to ${this.config.max}.</desc>
+                        <rect class="graph-bg" x="${padding}" y="${padding}"
                               width="${innerWidth}" height="${innerHeight}"
                               fill="var(--sketch-color-gray-100)" stroke="var(--sketch-color-gray-300)" stroke-width="1" />
 
-                        <line x1="${padding}" y1="${padding}"
+                        <line class="axis" x1="${padding}" y1="${padding}"
                               x2="${padding}" y2="${graphHeight - padding}"
                               stroke="var(--sketch-color-gray-600)" stroke-width="1.5" />
-                        <line x1="${padding}" y1="${graphHeight - padding}"
+                        <line class="axis" x1="${padding}" y1="${graphHeight - padding}"
                               x2="${graphWidth - padding}" y2="${graphHeight - padding}"
                               stroke="var(--sketch-color-gray-600)" stroke-width="1.5" />
 
-                        <text x="${padding - 8}" y="${graphHeight - padding + 4}"
+                        <text class="axis-label" x="${padding - 8}" y="${graphHeight - padding + 4}"
                               font-size="10" fill="var(--sketch-color-gray-800)" text-anchor="end">${this.config.min.toFixed(1)}</text>
-                        <text x="${padding - 8}" y="${padding + 4}"
+                        <text class="axis-label" x="${padding - 8}" y="${padding + 4}"
                               font-size="10" fill="var(--sketch-color-gray-800)" text-anchor="end">${this.config.max.toFixed(1)}</text>
-                        <text x="${padding - 12}" y="${padding + innerHeight / 2}"
+                        <text class="axis-label" x="${padding - 12}" y="${padding + innerHeight / 2}"
                               font-size="10" fill="var(--sketch-color-gray-800)" text-anchor="middle"
                               transform="rotate(-90, ${padding - 12}, ${padding + innerHeight / 2})">${this.outputLabel}</text>
 
+                        ${this.spectrum ? svg`
+                            <text class="axis-label" x="${padding + strokeInset}" y="${graphHeight - padding + 14}"
+                                text-anchor="middle">0</text>
+                            <text class="axis-label" x="${graphWidth - padding - strokeInset}" y="${graphHeight - padding + 14}"
+                                text-anchor="middle">1</text>
+                        ` : ''}
+
                         <!-- Center line for central spread -->
                         ${this.config.spread === 'central' ? svg`
-                            <line x1="${padding + strokeInset + curveWidth / 2}"
+                            <line class="center-guide" x1="${padding + strokeInset + curveWidth / 2}"
                                   y1="${padding}"
                                   x2="${padding + strokeInset + curveWidth / 2}"
                                   y2="${graphHeight - padding}"
@@ -195,13 +222,13 @@ export class CurveVisualizer extends LitElement {
                                   opacity="0.5" />
                         ` : ''}
 
-                        <polyline points="${curvePath}"
+                        <polyline class="curve-line" points="${curvePath}"
                             fill="none" stroke="${this.color}" stroke-width="2.5" stroke-linecap="round"
                             transform="translate(${padding + strokeInset}, ${padding + strokeInset})" />
 
                         <!-- Hover position indicator -->
                         ${hoverPosition !== null && outputValue !== null ? svg`
-                            <line x1="${padding + strokeInset + (hoverPosition * curveWidth)}"
+                            <line class="live-guide" x1="${padding + strokeInset + (hoverPosition * curveWidth)}"
                                   y1="${padding}"
                                   x2="${padding + strokeInset + (hoverPosition * curveWidth)}"
                                   y2="${graphHeight - padding}"
@@ -210,8 +237,15 @@ export class CurveVisualizer extends LitElement {
                                   opacity="0.6"
                                   stroke-dasharray="4,4" />
 
+                            ${this.spectrum ? svg`
+                                <circle class="curve-position"
+                                    cx="${padding + strokeInset + hoverPosition * curveWidth}"
+                                    cy="${padding + strokeInset + curveHeight * (1 - this.normalizeOutput(this.config, outputValue))}"
+                                    r="2.5" />
+                            ` : ''}
+
                             <!-- Output value label -->
-                            <text x="${padding + strokeInset + (hoverPosition * curveWidth)}"
+                            <text class="live-value" x="${padding + strokeInset + (hoverPosition * curveWidth)}"
                                   y="${padding - 8}"
                                   text-anchor="middle"
                                   font-size="11"
@@ -221,53 +255,53 @@ export class CurveVisualizer extends LitElement {
                             </text>
                         ` : ''}
                     </svg>
-                <p class="curve-meta">Label: ${this.label} | Control: ${this.control}</p>
+                ${this.spectrum ? '' : html`<p class="curve-meta">Label: ${this.label} | Control: ${this.control}</p>`}
                 
                 <div class="controls-grid">
                     <div class="control-selector-top">
-                        <label class="control-selector-label">Controlled by:</label>
-                        <select class="sketch-select" size="s" .value=${this.control} @change=${this.handleControlChange}>
-                            <option value="yaxis">Y-Axis Position</option>
-                            <option value="pressure">Stylus Pressure</option>
-                            <option value="tiltX">Tilt X</option>
-                            <option value="tiltY">Tilt Y</option>
-                            <option value="tiltXY">Tilt X+Y</option>
-                            <option value="none">None (disabled)</option>
-                        </select>
+                        <${this.tags.label} class=${this.spectrum ? '' : 'control-selector-label'} for="field-1">${controlLabel}</${this.tags.label}>
+                        <${this.tags.picker} class=${this.spectrum ? '' : 'sketch-select'} size=${this.spectrum ? 'xl' : 's'} .value=${this.control} @change=${this.handleControlChange} id="field-1" label=${controlLabel} aria-label=${controlLabel}>
+                            <${this.tags.option} value="yaxis">Y-Axis Position</${this.tags.option}>
+                            <${this.tags.option} value="pressure">Stylus Pressure</${this.tags.option}>
+                            <${this.tags.option} value="tiltX">Tilt X</${this.tags.option}>
+                            <${this.tags.option} value="tiltY">Tilt Y</${this.tags.option}>
+                            <${this.tags.option} value="tiltXY">Tilt X+Y</${this.tags.option}>
+                            <${this.tags.option} value="none">None (disabled)</${this.tags.option}>
+                        </${this.tags.picker}>
                     </div>
                     
                     <div class="range-field">
-                        <label class="range-label">Spread</label>
-                        <select class="sketch-select" size="s" .value=${this.config.spread}
-                            @change=${(e: Event) => this.handleConfigChange('spread', (e.target as any).value)}>
-                            <option value="direct">Direct</option>
-                            <option value="inverse">Inverse</option>
-                            <option value="central">Central</option>
-                        </select>
+                        <${this.tags.label} class=${this.spectrum ? '' : 'range-label'} for="field-2">Spread</${this.tags.label}>
+                        <${this.tags.picker} class=${this.spectrum ? '' : 'sketch-select'} size=${this.spectrum ? 'xl' : 's'} .value=${this.config.spread}
+                            @change=${(e: Event) => this.handleConfigChange('spread', fieldValue(e))} id="field-2" label="Spread" aria-label="Spread">
+                            <${this.tags.option} value="direct">Direct</${this.tags.option}>
+                            <${this.tags.option} value="inverse">Inverse</${this.tags.option}>
+                            <${this.tags.option} value="central">Central</${this.tags.option}>
+                        </${this.tags.picker}>
                     </div>
                     
                     <div class="range-field">
-                        <label class="range-label">Min</label>
-                        <input type="number" class="sketch-input" size="s" .value=${this.config.min} step="0.1"
-                            @change=${(e: Event) => this.handleConfigChange('min', parseFloat((e.target as any).value))}>
+                        <${this.tags.label} class=${this.spectrum ? '' : 'range-label'} for="field-3">Min</${this.tags.label}>
+                        <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} size=${this.spectrum ? 'xl' : 's'} .value=${numberValue(this.spectrum, this.config.min)} step="0.1"
+                            @change=${(e: Event) => this.handleConfigChange('min', parseFloat(fieldValue(e)))} id="field-3" label="Min" aria-label="Min"></${this.tags.number}>
                     </div>
                     
                     <div class="range-field">
-                        <label class="range-label">Max</label>
-                        <input type="number" class="sketch-input" size="s" .value=${this.config.max} step="0.1"
-                            @change=${(e: Event) => this.handleConfigChange('max', parseFloat((e.target as any).value))}>
+                        <${this.tags.label} class=${this.spectrum ? '' : 'range-label'} for="field-4">Max</${this.tags.label}>
+                        <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} size=${this.spectrum ? 'xl' : 's'} .value=${numberValue(this.spectrum, this.config.max)} step="0.1"
+                            @change=${(e: Event) => this.handleConfigChange('max', parseFloat(fieldValue(e)))} id="field-4" label="Max" aria-label="Max"></${this.tags.number}>
                     </div>
                     
                     <div class="range-field">
-                        <label class="range-label">Curve</label>
-                        <input type="number" class="sketch-input" size="s" .value=${this.config.curve} step="0.1" min="0.1"
-                            @change=${(e: Event) => this.handleConfigChange('curve', parseFloat((e.target as any).value))}>
+                        <${this.tags.label} class=${this.spectrum ? '' : 'range-label'} for="field-5">Curve</${this.tags.label}>
+                        <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} size=${this.spectrum ? 'xl' : 's'} .value=${numberValue(this.spectrum, this.config.curve)} step="0.1" min="0.1"
+                            @change=${(e: Event) => this.handleConfigChange('curve', parseFloat(fieldValue(e)))} id="field-5" label="Curve" aria-label="Curve"></${this.tags.number}>
                     </div>
                     
                     <div class="range-field">
-                        <label class="range-label">Multiplier</label>
-                        <input type="number" class="sketch-input" size="s" .value=${this.config.multiplier} step="0.1" min="0" max="2"
-                            @change=${(e: Event) => this.handleConfigChange('multiplier', parseFloat((e.target as any).value))}>
+                        <${this.tags.label} class=${this.spectrum ? '' : 'range-label'} for="field-6">Multiplier</${this.tags.label}>
+                        <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} size=${this.spectrum ? 'xl' : 's'} .value=${numberValue(this.spectrum, this.config.multiplier)} step="0.1" min="0" max="2"
+                            @change=${(e: Event) => this.handleConfigChange('multiplier', parseFloat(fieldValue(e)))} id="field-6" label="Multiplier" aria-label="Multiplier"></${this.tags.number}>
                     </div>
                 </div>
         `;

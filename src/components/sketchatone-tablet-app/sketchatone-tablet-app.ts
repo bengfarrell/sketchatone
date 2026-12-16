@@ -22,6 +22,47 @@ export class SketchatoneTabletApp extends LitElement {
   @state()
   private themeColor: ThemeColor = 'light';
 
+  @state()
+  private pathname = window.location.pathname;
+
+  @state()
+  private websocketConnected = false;
+
+  connectedCallback() {
+    super.connectedCallback();
+    this.handleRouteChange();
+    window.addEventListener('popstate', this.handleRouteChange);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener('popstate', this.handleRouteChange);
+  }
+
+  private handleRouteChange = () => {
+    if (this.websocketConnected && (window.location.pathname === '/' || window.location.pathname === '/index.html')) {
+      const url = new URL(window.location.href);
+      url.pathname = '/perform';
+      window.history.replaceState(null, '', url);
+    }
+    this.pathname = window.location.pathname;
+  };
+
+  private handleConnectionChange(event: CustomEvent<{ connected: boolean }>) {
+    this.websocketConnected = event.detail.connected;
+    this.handleRouteChange();
+  }
+
+  private handleNavigate(event: CustomEvent<{ path: '/perform' | '/strum-settings' | '/system' | '/actions' | '/chords' | '/panels' }>) {
+    if (!this.websocketConnected) return;
+    if (window.location.pathname !== event.detail.path) {
+      const url = new URL(window.location.href);
+      url.pathname = event.detail.path;
+      window.history.pushState(null, '', url);
+    }
+    this.handleRouteChange();
+  }
+
   constructor() {
     super();
     // Check for saved preference or system preference
@@ -57,7 +98,14 @@ export class SketchatoneTabletApp extends LitElement {
           <div class="page-content">
             <sketchatone-dashboard
               app-title="Sketchatone Dashboard"
+              .autoConnect=${true}
+              .view=${this.pathname === '/panels' ? 'dashboard'
+                : this.pathname === '/strum-settings' ? 'strum-settings'
+                : this.pathname === '/system' ? 'system' : this.pathname === '/actions' ? 'actions'
+                  : this.pathname === '/chords' ? 'chords' : 'performance'}
               .themeColor=${this.themeColor}
+              @navigate=${this.handleNavigate}
+              @connection-change=${this.handleConnectionChange}
               @theme-toggle=${this._toggleTheme}>
             </sketchatone-dashboard>
           </div>

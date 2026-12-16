@@ -1,5 +1,8 @@
-import { LitElement, html, css } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { LitElement, css } from 'lit';
+
+import { html } from 'lit/static-html.js';
+import { confirmationDialog, controlTags, controlIcon, fieldValue, spectrumFormStyles } from '../../design-system/spectrum-controls.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { formStyles } from '../../design-system/form-styles.js';
 import '../../design-system/components/sketch-button.js';
 import '../../design-system/components/sketch-icon.js';
@@ -17,6 +20,12 @@ import type { DeviceButtonData, DeviceKeyData } from '../../models/midi-strummer
  */
 @customElement('device-buttons-panel')
 export class DeviceButtonsPanel extends LitElement {
+
+  @property({ type: Boolean, reflect: true })
+  spectrum = false;
+
+  private get tags() { return controlTags(this.spectrum); }
+
   static styles = [formStyles, css`
     :host { display: block; }
 
@@ -109,7 +118,90 @@ export class DeviceButtonsPanel extends LitElement {
       display: flex; justify-content: flex-end; gap: 8px;
       padding-top: 8px; border-top: 1px solid var(--sketch-color-gray-300);
     }
-  `];
+
+    .compact-device-inputs {
+      display: grid;
+      gap: 24px;
+      min-width: 0;
+      padding: 4px;
+    }
+    .capture-toolbar,
+    .input-group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .capture-toolbar h2,
+    .input-group-header h3 {
+      margin: 0;
+      font-size: var(--spectrum-heading-size-xs);
+      font-weight: 600;
+    }
+    .detection-status,
+    .detection-help,
+    .input-empty,
+    .input-count {
+      color: var(--spectrum-neutral-subdued-content-color-default);
+    }
+    .detection-status,
+    .detection-help,
+    .input-empty { font-size: var(--spectrum-body-size-xs); }
+    .detection-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 4px 0 0;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      flex: 0 0 8px;
+      border-radius: 50%;
+      background: var(--spectrum-gray-500);
+    }
+    .status-dot.active { background: var(--spectrum-positive-color-900); }
+    .detection-help { margin: 12px 0 0; }
+    .input-groups,
+    .input-list {
+      display: grid;
+      gap: 24px;
+      min-width: 0;
+    }
+    .input-group {
+      min-width: 0;
+      border-top: 1px solid var(--spectrum-gray-300);
+      padding-top: 12px;
+    }
+    .input-count { font-weight: 400; }
+    .input-list {
+      list-style: none;
+      padding: 0;
+      margin: 8px 0 0;
+      gap: 12px;
+    }
+    .input-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 48px;
+      align-items: end;
+      column-gap: 8px;
+    }
+    .input-name { min-width: 0; }
+    .input-name sp-field-label {
+      display: block;
+      overflow-wrap: anywhere;
+    }
+    .input-empty { margin: 8px 0 0; }
+    .detection-toggle,
+    .input-group-header sp-action-button { flex-shrink: 0; }
+    @media (min-width: 700px) {
+      .input-groups {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: var(--sketch-form-column-gap, 24px);
+        align-items: start;
+      }
+    }
+  `, spectrumFormStyles];
 
   /** Ordered list of persisted device buttons */
   @property({ type: Array })
@@ -123,26 +215,32 @@ export class DeviceButtonsPanel extends LitElement {
   @property({ type: Boolean })
   detecting: boolean = false;
 
+  @state()
+  private pendingClear: 'buttons' | 'keys' | null = null;
+
+  private confirmationTrigger: HTMLElement | null = null;
+
   render() {
+    if (this.spectrum) return this.renderSpectrum();
     const active = this.detecting;
     return html`
       <div class="container">
         <div class="listening-row">
           <div>
-            <label>Input Detection</label>
+            <${this.tags.label}>Input Detection</${this.tags.label}>
             <div class="listening-hint">
               ${active
                 ? 'Listening… press a tablet button or keyboard key to add it.'
                 : 'Press Start, then press any tablet button or keyboard key to capture it.'}
             </div>
           </div>
-          <button class="detect-btn ${active ? 'active' : ''}"
+          <${this.tags.action} class="detect-btn ${active ? 'active' : ''}"
             type="button"
             @click=${this.handleDetectToggle}
-            title=${active ? 'Stop detecting new inputs' : 'Start detecting new inputs'}>
+            title=${active ? 'Stop detecting new inputs' : 'Start detecting new inputs'} size=${this.spectrum ? 'xl' : undefined}>
             <span class="dot"></span>
             ${active ? 'Stop Detecting' : 'Detect New Inputs'}
-          </button>
+          </${this.tags.action}>
         </div>
 
         <div class="section-label">Tablet Buttons</div>
@@ -152,12 +250,12 @@ export class DeviceButtonsPanel extends LitElement {
             : this.buttons.map((btn, i) => html`
                 <div class="button-row">
                   <span class="code">code:${btn.code}</span>
-                  <input class="name-input" type="text" .value=${btn.name}
-                    @change=${(e: Event) => this.handleNameChange(i, (e.target as HTMLInputElement).value)}>
-                  <sketch-button variant="quiet" size="s" title="Delete"
-                    @click=${() => this.handleDelete(i)}>
-                    <sketch-icon slot="icon" name="delete"></sketch-icon>
-                  </sketch-button>
+                  <${this.tags.text} class="name-input" type="text" .value=${btn.name} label=${`Name for button ${btn.code}`}
+                    @change=${(e: Event) => this.handleNameChange(i, fieldValue(e))} size=${this.spectrum ? 'xl' : undefined}></${this.tags.text}>
+                  <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} title="Delete"
+                    @click=${() => this.handleDelete(i)} aria-label="Delete">
+                    ${controlIcon(this.spectrum, 'delete')}
+                  </${this.tags.quietButton}>
                 </div>
               `)}
         </div>
@@ -169,12 +267,12 @@ export class DeviceButtonsPanel extends LitElement {
             : this.keys.map((k, i) => html`
                 <div class="button-row">
                   <span class="code">key:${k.key}</span>
-                  <input class="name-input" type="text" .value=${k.name}
-                    @change=${(e: Event) => this.handleKeyNameChange(i, (e.target as HTMLInputElement).value)}>
-                  <sketch-button variant="quiet" size="s" title="Delete"
-                    @click=${() => this.handleKeyDelete(i)}>
-                    <sketch-icon slot="icon" name="delete"></sketch-icon>
-                  </sketch-button>
+                  <${this.tags.text} class="name-input" type="text" .value=${k.name} label=${`Name for key ${k.key}`}
+                    @change=${(e: Event) => this.handleKeyNameChange(i, fieldValue(e))} size=${this.spectrum ? 'xl' : undefined}></${this.tags.text}>
+                  <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} title="Delete"
+                    @click=${() => this.handleKeyDelete(i)} aria-label="Delete">
+                    ${controlIcon(this.spectrum, 'delete')}
+                  </${this.tags.quietButton}>
                 </div>
               `)}
         </div>
@@ -182,18 +280,103 @@ export class DeviceButtonsPanel extends LitElement {
         ${(this.buttons.length > 0 || this.keys.length > 0) ? html`
           <div class="footer">
             ${this.buttons.length > 0 ? html`
-              <sketch-button variant="quiet" size="s" @click=${this.handleClearAll}>
+              <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${this.handleClearAll}>
                 Clear Buttons
-              </sketch-button>
+              </${this.tags.quietButton}>
             ` : ''}
             ${this.keys.length > 0 ? html`
-              <sketch-button variant="quiet" size="s" @click=${this.handleClearAllKeys}>
+              <${this.tags.quietButton} variant="quiet" size=${this.spectrum ? 'xl' : 's'} @click=${this.handleClearAllKeys}>
                 Clear Keys
-              </sketch-button>
+              </${this.tags.quietButton}>
             ` : ''}
           </div>
         ` : ''}
       </div>
+    `;
+  }
+
+  private renderSpectrum() {
+    return html`
+      <div class="compact-device-inputs">
+        <section aria-labelledby="detection-heading">
+          <div class="capture-toolbar">
+            <div>
+              <h2 id="detection-heading">Input detection</h2>
+              <p class="detection-status" role="status">
+                <span class="status-dot ${this.detecting ? 'active' : ''}" aria-hidden="true"></span>
+                ${this.detecting ? 'Listening for inputs' : 'Detection is off'}
+              </p>
+            </div>
+            <sp-button class="detection-toggle" size="l" variant=${this.detecting ? 'secondary' : 'accent'}
+              aria-label=${this.detecting ? 'Stop detecting new inputs' : 'Start detecting new inputs'}
+              @click=${this.handleDetectToggle}>${this.detecting ? 'Stop' : 'Start'}</sp-button>
+          </div>
+          <p class="detection-help">
+            ${this.detecting
+              ? 'Press a tablet button or key on the device to add it below.'
+              : 'Start, then press a tablet button or key on the device.'}
+            Name changes apply automatically.
+          </p>
+        </section>
+        <div class="input-groups">
+          ${this.renderInputGroup('buttons')}
+          ${this.renderInputGroup('keys')}
+        </div>
+      </div>
+      ${confirmationDialog(this.pendingClear !== null, 'Clear captured inputs',
+        `Remove all captured ${this.pendingClear === 'buttons' ? 'tablet buttons' : 'keyboard keys'}? This cannot be undone.`,
+        'Clear', () => {
+          const kind = this.pendingClear;
+          this.pendingClear = null;
+          if (kind === 'buttons') this.handleClearAll();
+          else if (kind === 'keys') this.handleClearAllKeys();
+        }, () => { this.pendingClear = null; }, this.confirmationTrigger)}
+    `;
+  }
+
+  private renderInputGroup(kind: 'buttons' | 'keys') {
+    const tablet = kind === 'buttons';
+    const title = tablet ? 'Tablet buttons' : 'Keyboard keys';
+    const entries = tablet
+      ? this.buttons.map(button => ({ identity: String(button.code), name: button.name }))
+      : this.keys.map(key => ({ identity: key.key, name: key.name }));
+    return html`
+      <section class="input-group" data-kind=${kind} aria-labelledby="${kind}-heading">
+        <div class="input-group-header">
+          <h3 id="${kind}-heading">${title} <span class="input-count" aria-hidden="true">(${entries.length})</span></h3>
+          <sp-action-button quiet size="l" label="Clear ${title.toLowerCase()}"
+            ?disabled=${entries.length === 0} @click=${(event: Event) => {
+              this.confirmationTrigger = event.currentTarget as HTMLElement;
+              this.pendingClear = kind;
+            }}>Clear</sp-action-button>
+        </div>
+        ${entries.length === 0
+          ? html`<p class="input-empty">No inputs captured yet.</p>`
+          : html`
+            <ul class="input-list">
+              ${entries.map((entry, index) => {
+                const label = `${tablet ? 'Button' : 'Key'} ${entry.identity}`;
+                const id = `device-${kind}-${index}`;
+                return html`
+                  <li class="input-row">
+                    <div class="input-name">
+                      <sp-field-label for=${id}>${label}</sp-field-label>
+                      <sp-textfield id=${id} size="l" .value=${entry.name}
+                        @change=${(event: Event) => tablet
+                          ? this.handleNameChange(index, fieldValue(event))
+                          : this.handleKeyNameChange(index, fieldValue(event))}></sp-textfield>
+                    </div>
+                    <sp-action-button quiet size="l" label="Delete ${label.toLowerCase()}"
+                      title="Delete ${label.toLowerCase()}"
+                      @click=${() => tablet ? this.handleDelete(index) : this.handleKeyDelete(index)}>
+                      ${controlIcon(true, 'delete')}
+                    </sp-action-button>
+                  </li>
+                `;
+              })}
+            </ul>
+          `}
+      </section>
     `;
   }
 

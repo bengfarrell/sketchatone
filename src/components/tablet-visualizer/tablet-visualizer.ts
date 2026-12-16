@@ -1,4 +1,4 @@
-import { html, LitElement, svg } from 'lit';
+import { html, LitElement, nothing, svg } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { styles } from './tablet-visualizer.styles.js';
 import { sharedTabletInteraction } from '../../controllers/index.js';
@@ -17,6 +17,9 @@ export interface TabletExpressionConfig {
 @customElement('tablet-visualizer')
 export class TabletVisualizer extends LitElement {
     static styles = styles;
+
+    @property({ type: Boolean, reflect: true })
+    spectrum = false;
 
     @state()
     private pressure: number = 0;
@@ -348,10 +351,11 @@ export class TabletVisualizer extends LitElement {
                      viewBox="0 0 ${tabletWidth + 40} ${tabletHeight + 40}"
                      preserveAspectRatio="xMidYMid meet"
                      xmlns="http://www.w3.org/2000/svg"
-                     class="tablet-svg">
+                     class="tablet-svg" role=${this.spectrum ? 'img' : nothing}
+                     aria-label=${this.spectrum ? 'Tablet position' : nothing}>
 
                 <rect x="${tabletX}" y="${tabletY}" width="${tabletWidth}" height="${tabletHeight}"
-                    class="tablet-body" rx="15"
+                    class="tablet-body" rx="${this.spectrum ? 8 : 15}"
                     pointer-events="${this.socketMode ? 'none' : 'auto'}"
                     @mousemove=${this.handleTabletMouseMove}
                     @mouseleave=${this.handleTabletMouseLeave}
@@ -359,7 +363,7 @@ export class TabletVisualizer extends LitElement {
                     @mouseup=${this.handleTabletMouseUp} />
 
                 <rect x="${activeAreaX}" y="${activeAreaY}" width="${activeAreaWidth}" height="${activeAreaHeight}"
-                    class="tablet-surface" rx="8"
+                    class="tablet-surface" rx="${this.spectrum ? 4 : 8}"
                     pointer-events="none" />
 
                 ${(() => {
@@ -376,9 +380,9 @@ export class TabletVisualizer extends LitElement {
                         const radius = isContact ? 12 : 8;
 
                         return svg`
-                            <circle cx="${x}"
+                            <circle class="position-indicator ${isContact ? 'contact' : ''}" cx="${x}"
                                     cy="${y}"
-                                    r="${radius}"
+                                    r="${this.spectrum ? 4 + this.externalTabletData.pressure * 2 : radius}"
                                     fill="${color}"
                                     opacity="${opacity}"
                                     pointer-events="none" />
@@ -387,9 +391,9 @@ export class TabletVisualizer extends LitElement {
                         if (!(this.clickPosition && this.isPressingTablet)) return '';
 
                         return svg`
-                            <circle cx="${this.clickPosition!.x}"
+                            <circle class="position-indicator contact" cx="${this.clickPosition!.x}"
                                     cy="${this.clickPosition!.y}"
-                                    r="12"
+                                    r="${this.spectrum ? 6 : 12}"
                                     fill="var(--svg-negative-900)"
                                     opacity="${this.pressure}"
                                     pointer-events="none" />
@@ -507,7 +511,8 @@ export class TabletVisualizer extends LitElement {
                          viewBox="0 0 ${viewBoxWidth} ${viewBoxHeight}"
                          preserveAspectRatio="xMidYMid meet"
                          xmlns="http://www.w3.org/2000/svg"
-                         class="tilt-svg">
+                         class="tilt-svg" role=${this.spectrum ? 'img' : nothing}
+                         aria-label=${this.spectrum ? 'Stylus tilt and pressure' : nothing}>
 
                     ${this.renderStylusButtons(viewBoxWidth, buttonsY)}
 
@@ -519,6 +524,13 @@ export class TabletVisualizer extends LitElement {
                         @mouseup=${this.handleTiltMouseUp}
                         style="cursor: ${this.socketMode ? 'default' : 'crosshair'};" />
 
+                    ${this.spectrum ? svg`
+                        <line class="tilt-axis" x1="${centerX - maxRadius}" y1="${centerY}"
+                            x2="${centerX + maxRadius}" y2="${centerY}" pointer-events="none" />
+                        <line class="tilt-axis" x1="${centerX}" y1="${centerY - maxRadius}"
+                            x2="${centerX}" y2="${centerY + maxRadius}" pointer-events="none" />
+                    ` : ''}
+
                     ${Array.from({ length: pressureRings }, (_, i) => {
                         const ringIndex = pressureRings - i - 1;
                         const radius = maxRadius * ((ringIndex + 1) / pressureRings);
@@ -528,7 +540,7 @@ export class TabletVisualizer extends LitElement {
 
                         return svg`
                             <circle cx="${centerX}" cy="${centerY}" r="${radius}"
-                                class="pressure-ring"
+                                class="pressure-ring ${isActive ? 'active' : ''}"
                                 fill="none"
                                 stroke="${isActive ? 'var(--svg-negative-900)' : 'var(--svg-gray-800)'}"
                                 stroke-width="${strokeWidth}"
@@ -537,19 +549,19 @@ export class TabletVisualizer extends LitElement {
                         `;
                     })}
 
-                    <circle cx="${centerX}" cy="${centerY}" r="4"
+                    <circle class="tilt-origin" cx="${centerX}" cy="${centerY}" r="${this.spectrum ? 2 : 4}"
                         fill="var(--svg-gray-500)"
                         pointer-events="none" />
 
                     ${isPressingTilt || tiltX !== 0 || tiltY !== 0 ? svg`
-                        <line x1="${centerX}" y1="${centerY}"
+                        <line class="tilt-vector" x1="${centerX}" y1="${centerY}"
                               x2="${tiltLineEndX}" y2="${tiltLineEndY}"
                               stroke="var(--svg-informative-900)"
                               stroke-width="3"
                               stroke-linecap="round"
                               pointer-events="none" />
 
-                        <circle cx="${tiltLineEndX}" cy="${tiltLineEndY}" r="6"
+                        <circle class="tilt-tip" cx="${tiltLineEndX}" cy="${tiltLineEndY}" r="${this.spectrum ? 4 : 6}"
                             fill="var(--svg-informative-900)"
                             pointer-events="none" />
                     ` : ''}

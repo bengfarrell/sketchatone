@@ -5,6 +5,8 @@
  * and frontend client. These types match the sketchatone tablet-websocket-server format.
  */
 
+import type { NetworkClientMessage } from './network-settings.js';
+
 /**
  * Tablet event data - the canonical format for tablet events sent over WebSocket.
  *
@@ -78,7 +80,7 @@ export interface DeviceStatusData {
 /**
  * WebSocket message types from server to client
  */
-export type ServerMessageType = 'tablet' | 'config' | 'status' | 'midi-devices' | 'apply-config-result';
+export type ServerMessageType = 'tablet' | 'config' | 'status' | 'midi-devices' | 'apply-config-result' | 'rescan-usb-devices-result';
 
 /**
  * Device capabilities from the matched OTD tablet configuration.
@@ -184,7 +186,13 @@ export interface MidiDevicesData {
 /**
  * Client message types
  */
-export type ClientMessageType = 'set-throttle' | 'update-config' | 'apply-config' | 'set-mode' | 'save-config' | 'load-config' | 'create-config' | 'rename-config' | 'upload-config' | 'delete-config' | 'get-midi-devices' | 'restart-service' | 'set-button-detection';
+export type ClientMessageType = 'rescan-usb-devices' | 'trigger-button' | 'set-throttle' | 'update-config' | 'apply-config' | 'set-mode' | 'save-config' | 'load-config' | 'create-config' | 'rename-config' | 'upload-config' | 'delete-config' | 'get-midi-devices' | 'restart-service' | 'set-button-detection' | 'get-network-settings' | 'get-network-status' | 'apply-network-settings';
+
+export interface TriggerButtonMessage {
+  type: 'trigger-button';
+  button: string;
+  trigger: 'press' | 'release' | 'hold';
+}
 
 export interface ApplyConfigMessage {
   type: 'apply-config';
@@ -292,6 +300,17 @@ export interface GetMidiDevicesMessage {
   type: 'get-midi-devices';
 }
 
+export interface RescanUsbDevicesMessage {
+  type: 'rescan-usb-devices';
+  requestId: string;
+}
+
+export interface RescanUsbDevicesResult {
+  requestId: string;
+  success: boolean;
+  message: string;
+}
+
 /**
  * Restart service client message
  * Tells the server to restart the systemd service
@@ -321,7 +340,7 @@ export interface MidiDevicesMessage {
 /**
  * Client message to server
  */
-export type ClientMessage = ApplyConfigMessage | SetThrottleMessage | UpdateConfigMessage | SetModeMessage | SaveConfigMessage | LoadConfigMessage | CreateConfigMessage | RenameConfigMessage | UploadConfigMessage | DeleteConfigMessage | GetMidiDevicesMessage | RestartServiceMessage | SetButtonDetectionMessage;
+export type ClientMessage = RescanUsbDevicesMessage | TriggerButtonMessage | NetworkClientMessage | ApplyConfigMessage | SetThrottleMessage | UpdateConfigMessage | SetModeMessage | SaveConfigMessage | LoadConfigMessage | CreateConfigMessage | RenameConfigMessage | UploadConfigMessage | DeleteConfigMessage | GetMidiDevicesMessage | RestartServiceMessage | SetButtonDetectionMessage;
 
 /**
  * Tablet data for visualization components

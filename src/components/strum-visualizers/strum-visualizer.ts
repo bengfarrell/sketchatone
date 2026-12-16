@@ -3,7 +3,7 @@
  * Extends the vendored tablet-visualizer with string visualization for strumming
  */
 
-import { html, svg } from 'lit';
+import { html, nothing, svg } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { TabletVisualizer } from '../tablet-visualizer/tablet-visualizer.js';
 
@@ -70,6 +70,7 @@ export class StrumVisualizer extends TabletVisualizer {
                 return svg`
                     <!-- Visible string - non-interactive -->
                     <line
+                        class="string-line ${isPlucked ? 'plucked' : ''}"
                         x1="${stringX}"
                         y1="${stringStartY}"
                         x2="${stringX}"
@@ -82,6 +83,7 @@ export class StrumVisualizer extends TabletVisualizer {
                     <!-- Note label at bottom of string -->
                     ${noteLabel ? svg`
                         <text
+                            class="string-label ${isPlucked ? 'plucked' : ''}"
                             x="${stringX}"
                             y="${activeAreaY + activeAreaHeight - 5}"
                             text-anchor="middle"
@@ -116,16 +118,17 @@ export class StrumVisualizer extends TabletVisualizer {
                      viewBox="0 0 ${tabletWidth + 40} ${tabletHeight + 40}"
                      preserveAspectRatio="xMidYMid meet"
                      xmlns="http://www.w3.org/2000/svg"
-                     class="tablet-svg">
+                     class="tablet-svg" role=${this.spectrum ? 'img' : nothing}
+                     aria-label=${this.spectrum ? 'Tablet position and strum strings' : nothing}>
 
                 <!-- Tablet body -->
                 <rect x="${tabletX}" y="${tabletY}" width="${tabletWidth}" height="${tabletHeight}"
-                    class="tablet-body" rx="15"
+                    class="tablet-body" rx="${this.spectrum ? 8 : 15}"
                     pointer-events="${this.socketMode ? 'none' : 'auto'}" />
 
                 <!-- Active area -->
                 <rect x="${activeAreaX}" y="${activeAreaY}" width="${activeAreaWidth}" height="${activeAreaHeight}"
-                    class="tablet-surface" rx="8"
+                    class="tablet-surface" rx="${this.spectrum ? 4 : 8}"
                     pointer-events="none" />
 
                 <!-- Strings (vertical lines) -->
@@ -156,7 +159,8 @@ export class StrumVisualizer extends TabletVisualizer {
             const radius = isContact ? 12 : 8;
             
             return svg`
-                <circle cx="${x}" cy="${y}" r="${radius}" 
+                <circle class="position-indicator ${isContact ? 'contact' : ''}"
+                    cx="${x}" cy="${y}" r="${this.spectrum ? 4 + this.externalTabletData.pressure * 2 : radius}"
                     fill="${color}" opacity="${opacity}" pointer-events="none" />
             `;
         }

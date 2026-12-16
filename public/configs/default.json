@@ -230,192 +230,327 @@
     "chordModes": {
       "major": [
         {
-          "degree": "iii",
-          "quality": "m"
+          "degree": 3,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "iii"
         },
         {
-          "degree": "V",
-          "quality": ""
+          "degree": 5,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "none",
+          "display": "V"
         },
         {
-          "degree": "vii",
-          "quality": "dim"
+          "degree": 7,
+          "alteration": 0,
+          "quality": "diminished",
+          "extension": "none",
+          "display": "vii"
         },
         {
-          "degree": "IV",
-          "quality": ""
+          "degree": 4,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "none",
+          "display": "IV"
         },
         {
-          "degree": "I",
-          "quality": ""
+          "degree": 1,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "none",
+          "display": "I"
         },
         {
-          "degree": "bVII",
-          "quality": ""
+          "degree": 7,
+          "alteration": -1,
+          "quality": "major",
+          "extension": "none",
+          "display": "bVII"
         },
         {
-          "degree": "vi",
-          "quality": "m"
+          "degree": 6,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "vi"
         },
         {
-          "degree": "ii",
-          "quality": "m"
+          "degree": 2,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "ii"
         },
         {
-          "degree": "V/V",
-          "quality": "7"
+          "degree": 2,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "7",
+          "display": "V/V"
         }
       ],
       "minor": [
         {
-          "degree": "III",
-          "quality": ""
+          "degree": 3,
+          "alteration": -1,
+          "quality": "major",
+          "extension": "none",
+          "display": "III"
         },
         {
-          "degree": "v",
-          "quality": "m"
+          "degree": 5,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "v"
         },
         {
-          "degree": "VII",
-          "quality": ""
+          "degree": 7,
+          "alteration": -1,
+          "quality": "major",
+          "extension": "none",
+          "display": "VII"
         },
         {
-          "degree": "iv",
-          "quality": "m"
+          "degree": 4,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "iv"
         },
         {
-          "degree": "i",
-          "quality": "m"
+          "degree": 1,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "i"
         },
         {
-          "degree": "V",
-          "quality": ""
+          "degree": 5,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "none",
+          "display": "V"
         },
         {
-          "degree": "VI",
-          "quality": ""
+          "degree": 6,
+          "alteration": -1,
+          "quality": "major",
+          "extension": "none",
+          "display": "VI"
         },
         {
-          "degree": "ii",
-          "quality": "dim"
+          "degree": 2,
+          "alteration": 0,
+          "quality": "diminished",
+          "extension": "none",
+          "display": "ii"
         },
         {
-          "degree": "IV",
-          "quality": ""
+          "degree": 4,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "none",
+          "display": "IV"
         }
       ],
       "jazz": [
         {
-          "degree": "iii",
-          "quality": "m7"
+          "degree": 3,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "7",
+          "display": "iii"
         },
         {
-          "degree": "V",
-          "quality": "7"
+          "degree": 5,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "7",
+          "display": "V"
         },
         {
-          "degree": "vii",
-          "quality": "m7"
+          "degree": 7,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "7",
+          "display": "vii"
         },
         {
-          "degree": "IV",
-          "quality": "maj7"
+          "degree": 4,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "maj7",
+          "display": "IV"
         },
         {
-          "degree": "I",
-          "quality": "maj7"
+          "degree": 1,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "maj7",
+          "display": "I"
         },
         {
-          "degree": "bVII",
-          "quality": "maj7"
+          "degree": 7,
+          "alteration": -1,
+          "quality": "major",
+          "extension": "maj7",
+          "display": "bVII"
         },
         {
-          "degree": "vi",
-          "quality": "m7"
+          "degree": 6,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "7",
+          "display": "vi"
         },
         {
-          "degree": "ii",
-          "quality": "m7"
+          "degree": 2,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "7",
+          "display": "ii"
         },
         {
-          "degree": "V/V",
-          "quality": "7"
+          "degree": 2,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "7",
+          "display": "V/V"
         }
       ],
       "blues": [
         {
-          "degree": "V",
-          "quality": "9"
+          "degree": 5,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "9",
+          "display": "V"
         },
         {
-          "degree": "V",
-          "quality": "7"
+          "degree": 5,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "7",
+          "display": "V"
         },
         {
-          "degree": "bVII",
-          "quality": ""
+          "degree": 7,
+          "alteration": -1,
+          "quality": "major",
+          "extension": "none",
+          "display": "bVII"
         },
         {
-          "degree": "IV",
-          "quality": "7"
+          "degree": 4,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "7",
+          "display": "IV"
         },
         {
-          "degree": "I",
-          "quality": "7"
+          "degree": 1,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "7",
+          "display": "I"
         },
         {
-          "degree": "I",
-          "quality": "9"
+          "degree": 1,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "9",
+          "display": "I"
         },
         {
-          "degree": "i",
-          "quality": "m"
+          "degree": 1,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "i"
         },
         {
-          "degree": "IV",
-          "quality": "9"
+          "degree": 4,
+          "alteration": 0,
+          "quality": "major",
+          "extension": "9",
+          "display": "IV"
         },
         {
-          "degree": "iv",
-          "quality": "m"
+          "degree": 4,
+          "alteration": 0,
+          "quality": "minor",
+          "extension": "none",
+          "display": "iv"
         }
       ],
       "power": [
         {
-          "degree": "bVI",
-          "quality": "5"
+          "degree": 6,
+          "alteration": -1,
+          "quality": "power",
+          "extension": "none",
+          "display": "bVI"
         },
         {
-          "degree": "bVII",
-          "quality": "5"
+          "degree": 7,
+          "alteration": -1,
+          "quality": "power",
+          "extension": "none",
+          "display": "bVII"
         },
         {
-          "degree": "VII",
-          "quality": "5"
+          "degree": 7,
+          "alteration": 0,
+          "quality": "power",
+          "extension": "none",
+          "display": "VII"
         },
         {
-          "degree": "bIII",
-          "quality": "5"
+          "degree": 3,
+          "alteration": -1,
+          "quality": "power",
+          "extension": "none",
+          "display": "bIII"
         },
         {
-          "degree": "IV",
-          "quality": "5"
+          "degree": 4,
+          "alteration": 0,
+          "quality": "power",
+          "extension": "none",
+          "display": "IV"
         },
         {
-          "degree": "V",
-          "quality": "5"
+          "degree": 5,
+          "alteration": 0,
+          "quality": "power",
+          "extension": "none",
+          "display": "V"
         },
         {
-          "degree": "I",
-          "quality": "5"
+          "degree": 1,
+          "alteration": 0,
+          "quality": "power",
+          "extension": "none",
+          "display": "I"
         },
         {
-          "degree": "bII",
-          "quality": "5"
+          "degree": 2,
+          "alteration": -1,
+          "quality": "power",
+          "extension": "none",
+          "display": "bII"
         },
         {
-          "degree": "II",
-          "quality": "5"
+          "degree": 2,
+          "alteration": 0,
+          "quality": "power",
+          "extension": "none",
+          "display": "II"
         }
       ]
     }

@@ -1,15 +1,31 @@
 /**
  * Sketchatone Dashboard
- * WebSocket-only tablet viewer with strum-specific visualizers
+ * Network/Bluetooth tablet viewer with strum-specific visualizers
  */
 
-import { LitElement, html } from 'lit';
+import { LitElement, nothing, type PropertyValues } from 'lit';
+
+import { html } from 'lit/static-html.js';
+import { controlTags, fieldValue, fieldChecked, numberValue, viewNavigation } from '../../design-system/spectrum-controls.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { formStyles } from '../../design-system/form-styles.js';
 import '../../design-system/components/sketch-button.js';
 import '../../design-system/components/sketch-icon.js';
 import '../../design-system/components/sketch-switch.js';
 import { styles } from './sketchatone-dashboard.styles.js';
+import '@spectrum-web-components/theme/sp-theme.js';
+import '@spectrum-web-components/theme/theme-light.js';
+import '@spectrum-web-components/theme/theme-dark.js';
+import '@spectrum-web-components/theme/scale-large.js';
+import '@spectrum-web-components/action-button/sp-action-button.js';
+import '@spectrum-web-components/action-menu/sp-action-menu.js';
+import '@spectrum-web-components/menu/sp-menu-item.js';
+import type { ActionMenu } from '@spectrum-web-components/action-menu';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-chevron-left.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-chevron-right.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-light.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-moon.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-chevron-down.js';
 
 // Spectrum components
 import '../../design-system/components/sketch-dialog.js';
@@ -27,19 +43,23 @@ import '../strum-visualizers/strum-events-display.js';
 // Action rules config component
 import '../action-rules-config/action-rules-config.js';
 import { ActionRulesConfigComponent } from '../action-rules-config/action-rules-config.js';
-import { ActionRulesConfig, type ButtonId } from '../../models/action-rules.js';
+import { ActionRulesConfig, type ButtonId, type GroupAction } from '../../models/action-rules.js';
 
 // MIDI devices config component
 import '../midi-devices-config/midi-devices-config.js';
 
 // Server settings component
 import '../server-settings-panel/server-settings-panel.js';
+import '../network-settings-panel/network-settings-panel.js';
 
 // Chord progressions component
 import '../chord-progression-creator/chord-progression-creator.js';
+import '../chord-mode-editor/chord-mode-editor.js';
 
 // Chord mode performance panel
 import '../chord-mode-performance/chord-mode-performance.js';
+import '../performance-chord-view/performance-chord-view.js';
+import type { PerformanceGroupActionChange, PerformanceControlChange, PerformanceButtonTrigger } from '../performance-chord-view/performance-chord-view.js';
 
 // Device buttons management panel
 import '../device-buttons-panel/device-buttons-panel.js';
@@ -65,15 +85,17 @@ import {
 // Local WebSocket client with config update support
 import {
   StrummerWebSocketClient,
+  getDefaultWebSocketUrl,
   type ServerMidiInputEvent,
   type ServerMidiInputStatus,
   type ServerMidiDevices,
   type ServerActionEvent,
 } from '../../utils/strummer-websocket-client.js';
 import { MockStrummerClient } from '../../utils/mock-strummer-client.js';
+import { isWebBluetoothSupported } from '../../utils/bluetooth-transport.js';
 import '../config-json-editor/config-json-editor.js';
 import type { ConfigJsonEditor } from '../config-json-editor/config-json-editor.js';
-import type { ApplyConfigResult } from '../../types/tablet-events.js';
+import type { ApplyConfigResult, RescanUsbDevicesResult } from '../../types/tablet-events.js';
 import type { StrumEventData, ServerConfigData, CombinedEventData } from '../../types/tablet-events.js';
 import type { StrumTabletEvent } from '../strum-visualizers/strum-events-display.js';
 import type { MidiStrummerConfigData } from '../../models/midi-strummer-config.js';
@@ -84,11 +106,24 @@ import { PRESSURE_MODULATION_CC_PRESETS } from '../../models/strummer-features.j
 // Shared tablet interaction controller for curve visualizers
 import { sharedTabletInteraction } from '../../controllers/index.js';
 
+const PERFORMANCE_THEME_KEY = 'sketchatone-performance-theme';
+const INITIAL_CONNECTION_TIMEOUT_MS = 5000;
+const STRUM_SETTINGS_TABS = [
+  { id: 'noteVelocity', label: 'Velocity' },
+  { id: 'noteDuration', label: 'Duration' },
+  { id: 'pitchBend', label: 'Pitch Bend' },
+  { id: 'strummingSettings', label: 'Settings' },
+] as const;
+type StrumSettingsTab = typeof STRUM_SETTINGS_TABS[number]['id'];
+
 /**
  * Sketchatone Dashboard - WebSocket mode tablet viewer
  */
 @customElement('sketchatone-dashboard')
 export class SketchatoneDashboard extends LitElement {
+
+  private get spectrum() { return this.view !== 'dashboard'; }
+  private get tags() { return controlTags(this.spectrum); }
   static styles = [formStyles, styles];
 
   @property({ type: String, attribute: 'app-title' })
@@ -97,19 +132,155 @@ export class SketchatoneDashboard extends LitElement {
   @property({ type: String })
   themeColor: 'light' | 'dark' = 'light';
 
+  @property({ type: String })
+  view: 'dashboard' | 'performance' | 'strum-settings' | 'system' | 'actions' | 'chords' = 'dashboard';
+
+  @property({ type: Boolean, attribute: 'auto-connect' })
+  autoConnect = false;
+
+  @state()
+  private performanceDiagnosticsView: 'strum' | 'tablet' | 'events' = 'strum';
+
+  @state()
+  private performanceStrumSettingsTab: StrumSettingsTab = 'noteVelocity';
+
+  @state()
+  private performanceSystemTab: 'devices' | 'network' | 'diagnostics' = 'devices';
+
+  @state()
+  private usbRescanRequest: string | null = null;
+
+  @state()
+  private usbRescanResult: RescanUsbDevicesResult | null = null;
+
+  private usbRescanTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  @state()
+  private performanceActionsTab: 'actions' | 'groups' | 'device-buttons' = 'actions';
+
+  @state()
+  private performanceChordsTab: 'progressions' | 'harmonics' = 'progressions';
+
+  private selectPerformanceSection(section: 'perform' | 'strum-settings' | 'system' | 'actions' | 'chords' | 'panels') {
+    if (!this.websocketConnected) return;
+    this.closePerformanceNavigation();
+    this.dispatchEvent(new CustomEvent('navigate', {
+      detail: { path: `/${section}` },
+      bubbles: true, composed: true,
+    }));
+  }
+
+  private renderRouteLink(section: 'perform' | 'strum-settings' | 'system' | 'actions' | 'chords' | 'panels', label: string, current: boolean) {
+    return html`
+      <a role="link" href=${this.websocketConnected ? `/${section}${window.location.search}` : nothing}
+        aria-current=${current ? 'page' : 'false'}
+        aria-disabled=${this.websocketConnected ? 'false' : 'true'}
+        tabindex=${this.websocketConnected ? 0 : -1}
+        @click=${(event: MouseEvent) => {
+          if (!this.websocketConnected) {
+            event.preventDefault();
+            return;
+          }
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          this.selectPerformanceSection(section);
+        }}>${label}</a>
+    `;
+  }
+
+  @state()
+  private performanceFooterPage = 0;
+
+  @state()
+  private performanceFooterGroupsPerPage = 1;
+
+  private resizePerformanceFooter = () => {
+    const groupsPerPage = window.innerWidth >= 1200 ? 3 : window.innerWidth >= 768 ? 2 : 1;
+    if (groupsPerPage === this.performanceFooterGroupsPerPage) return;
+    this.performanceFooterPage = Math.floor(
+      this.performanceFooterPage * this.performanceFooterGroupsPerPage / groupsPerPage
+    );
+    this.performanceFooterGroupsPerPage = groupsPerPage;
+  };
+
+  private closePerformanceNavigation = () => {
+    const menu = this.renderRoot.querySelector<ActionMenu>('.performance-menu-toggle');
+    if (menu) menu.open = false;
+  };
+
+  @state()
+  private performanceThemePreference: 'light' | 'dark' | null = null;
+
+  @state()
+  private performanceSystemDark = false;
+
+  @state()
+  private performanceThemeError = '';
+
+  private performanceThemeMedia: MediaQueryList | null = null;
+
+  private get performanceThemeColor(): 'light' | 'dark' {
+    return this.performanceThemePreference ?? (this.performanceSystemDark ? 'dark' : 'light');
+  }
+
+  private handlePerformanceSystemTheme = (event: MediaQueryListEvent) => {
+    this.performanceSystemDark = event.matches;
+  };
+
+  private startPerformanceTheme() {
+    if (this.performanceThemeMedia) return;
+    this.performanceThemeError = '';
+    try {
+      const saved = localStorage.getItem(PERFORMANCE_THEME_KEY);
+      this.performanceThemePreference = saved === 'light' || saved === 'dark' ? saved : null;
+      if (saved !== null && saved !== 'light' && saved !== 'dark') {
+        console.warn('Invalid performance theme preference; following system settings:', saved);
+      }
+    } catch (error) {
+      console.warn('Failed to load performance theme preference:', error);
+      this.performanceThemePreference = null;
+      this.performanceThemeError = 'Theme preference could not be loaded; following system settings.';
+    }
+    this.performanceThemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+    this.performanceSystemDark = this.performanceThemeMedia.matches;
+    this.performanceThemeMedia.addEventListener('change', this.handlePerformanceSystemTheme);
+  }
+
+  private stopPerformanceTheme() {
+    this.performanceThemeMedia?.removeEventListener('change', this.handlePerformanceSystemTheme);
+    this.performanceThemeMedia = null;
+  }
+
+  private setPerformanceTheme(preference: 'light' | 'dark') {
+    this.performanceThemePreference = preference;
+    this.performanceThemeError = '';
+    try {
+      localStorage.setItem(PERFORMANCE_THEME_KEY, preference);
+    } catch (error) {
+      console.warn('Failed to save performance theme preference:', error);
+      this.performanceThemeError = 'Theme changed for this session, but the preference could not be saved.';
+    }
+  }
+
   // WebSocket state
   @state()
   private websocketConnected = false;
 
+  @state() private connectionPending = false;
+  @state() private connectionError = '';
+
+  @state()
+  private initialConnectionPending = false;
+
+  private initialConnectionAttempted = false;
+  private initialConnectionTimer: ReturnType<typeof setTimeout> | null = null;
+
+  @state()
+  private tabletConnected = false;
+
   @state()
   private websocketUrl = typeof window !== 'undefined'
-    ? (() => {
-        // Use wss:// if page is loaded over https://, otherwise use ws://
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        // Use port 8082 for wss://, 8081 for ws://
-        const port = protocol === 'wss:' ? '8082' : '8081';
-        return `${protocol}//${window.location.hostname}:${port}`;
-      })()
+    ? getDefaultWebSocketUrl(window.location)
     : 'ws://localhost:8081';
 
   @state()
@@ -228,6 +399,11 @@ export class SketchatoneDashboard extends LitElement {
   private chordModeActiveIndex: number | null = null;
   private chordModeClearTimer: ReturnType<typeof setTimeout> | null = null;
 
+  @state()
+  private performanceChordAction: ServerActionEvent | null = null;
+  private lastPerformanceChordAction: ServerActionEvent | null = null;
+  private performanceChordClearTimer: ReturnType<typeof setTimeout> | null = null;
+
   // Form state for the Actions/Groups panels (drives the panel header swap)
   @state()
   private actionsFormState: { open: boolean; title: string } = { open: false, title: '' };
@@ -265,23 +441,70 @@ export class SketchatoneDashboard extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    window.addEventListener('resize', this.closePerformanceNavigation);
+    window.addEventListener('resize', this.resizePerformanceFooter);
+    this.resizePerformanceFooter();
+    if (this.view !== 'dashboard') this.startPerformanceTheme();
     window.addEventListener('beforeunload', this.handleEditorBeforeUnload);
     this.setupClient();
     if (this.isMockMode) {
       this.client.connect();
+    } else if (this.autoConnect || this.view !== 'dashboard') {
+      this.connectInitialWebSocket();
     }
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    window.removeEventListener('resize', this.closePerformanceNavigation);
+    window.removeEventListener('resize', this.resizePerformanceFooter);
+    this.closePerformanceNavigation();
+    this.stopPerformanceTheme();
+    this.finishInitialConnection();
     window.removeEventListener('beforeunload', this.handleEditorBeforeUnload);
     if (this.renameTimeout) clearTimeout(this.renameTimeout);
+    if (this.chordModeClearTimer) clearTimeout(this.chordModeClearTimer);
+    if (this.performanceChordClearTimer) clearTimeout(this.performanceChordClearTimer);
+    if (this.usbRescanTimeout) clearTimeout(this.usbRescanTimeout);
     this.client.cleanup();
   }
 
+  protected updated(changedProperties: PropertyValues<this>) {
+    if (changedProperties.has('view')) {
+      if (this.view !== 'dashboard') this.startPerformanceTheme();
+      else {
+        this.stopPerformanceTheme();
+        this.closePerformanceNavigation();
+      }
+    }
+  }
+
   private setupClient() {
+    this.client.on<Error>('error', error => {
+      this.connectionError = error.message;
+    });
+    this.client.on<RescanUsbDevicesResult>('rescan-usb-devices-result', result => {
+      if (result.requestId === this.usbRescanRequest) this.finishUsbRescan(result);
+    });
     this.client.onConnectionStateChange((state) => {
+      if (this.initialConnectionPending && state !== 'connecting') {
+        this.finishInitialConnection();
+        if (state === 'connected') this.client.setAutoReconnect(true);
+      }
       this.websocketConnected = state === 'connected';
+      this.connectionPending = state === 'connecting';
+      if (state === 'connected') this.connectionError = '';
+      if (!this.websocketConnected && this.usbRescanRequest) {
+        this.finishUsbRescan({
+          requestId: this.usbRescanRequest, success: false,
+          message: 'Connection lost during rescan. Reconnect to inspect device status.',
+        });
+      }
+      if (!this.websocketConnected) this.closePerformanceNavigation();
+      this.dispatchEvent(new CustomEvent('connection-change', {
+        detail: { connected: this.websocketConnected },
+        bubbles: true, composed: true,
+      }));
       if (!this.websocketConnected && this.pendingRename) {
         this.finishRename('Connection lost. Rename outcome unknown; reconnect and inspect the filename.');
       }
@@ -327,6 +550,10 @@ export class SketchatoneDashboard extends LitElement {
       }
     });
 
+    this.client.onDeviceStatus((status) => {
+      this.tabletConnected = status.deviceConnected;
+    });
+
     this.client.onCombinedEvent((data: CombinedEventData) => {
       this.handleTabletData(data);
     });
@@ -360,6 +587,16 @@ export class SketchatoneDashboard extends LitElement {
 
     // Listen for action events (button presses and their actions)
     this.client.onActionEvent((event: ServerActionEvent) => {
+      if (event.action === 'set-chord-from-mode' || event.action === 'set-chord-in-progression') {
+        this.lastPerformanceChordAction = event;
+        if (this.performanceChordClearTimer) clearTimeout(this.performanceChordClearTimer);
+        this.performanceChordAction = event;
+        this.performanceChordClearTimer = setTimeout(() => {
+          this.performanceChordAction = null;
+          this.performanceChordClearTimer = null;
+        }, 750);
+      }
+
       // Track active chord mode button index for performance panel.
       // Clear on release if the event arrives; otherwise fall back to a 750ms fade.
       if (event.action === 'set-chord-from-mode') {
@@ -493,17 +730,48 @@ export class SketchatoneDashboard extends LitElement {
   }
 
   private handleWebSocketUrlChange(e: Event) {
-    const input = e.target as HTMLInputElement;
-    this.websocketUrl = input.value;
+    this.websocketUrl = fieldValue(e);
+  }
+
+  private connectInitialWebSocket() {
+    if (this.initialConnectionAttempted || !(this.client instanceof StrummerWebSocketClient)) return;
+    this.initialConnectionAttempted = true;
+    this.initialConnectionPending = true;
+    this.client.setAutoReconnect(false);
+    this.initialConnectionTimer = setTimeout(() => {
+      console.warn(`Automatic WebSocket connection to ${this.websocketUrl} timed out.`);
+      this.finishInitialConnection();
+      this.client.disconnect();
+    }, INITIAL_CONNECTION_TIMEOUT_MS);
+    this.client.connect(this.websocketUrl);
+  }
+
+  private finishInitialConnection() {
+    if (this.initialConnectionTimer !== null) {
+      clearTimeout(this.initialConnectionTimer);
+      this.initialConnectionTimer = null;
+    }
+    this.initialConnectionPending = false;
   }
 
   private connectWebSocket() {
+    if (this.connectionPending && !this.initialConnectionPending) return;
+    this.finishInitialConnection();
+    this.connectionError = '';
     if (this.client instanceof StrummerWebSocketClient) {
+      this.client.setAutoReconnect(true);
       this.client.connect(this.websocketUrl);
     }
   }
 
+  private connectBluetooth() {
+    this.finishInitialConnection();
+    this.connectionError = '';
+    void this.client.connectBluetooth();
+  }
+
   private disconnectWebSocket() {
+    this.finishInitialConnection();
     this.client.disconnect();
     this.resetData();
   }
@@ -512,11 +780,12 @@ export class SketchatoneDashboard extends LitElement {
    * Render connection status with WebSocket URL input and Connect/Disconnect buttons
    */
   private renderConnectionStatus() {
+    if (this.initialConnectionPending) return nothing;
     if (this.websocketConnected) {
       // Connected state
       const label = this.isMockMode
         ? `Mock${this.websocketServerInfo ? ` · ${this.websocketServerInfo}` : ''}`
-        : (this.websocketServerInfo || 'Connected');
+        : `${this.client.transport === 'bluetooth' ? 'Bluetooth · ' : ''}${this.websocketServerInfo || 'Connected'}`;
       return html`
         <div class="connection-group">
           <div class="status-badge connected">
@@ -535,17 +804,35 @@ export class SketchatoneDashboard extends LitElement {
     // Disconnected state - show URL input and Connect button
     return html`
       <div class="connection-group">
-        <input type="text" class="sketch-input"
-
-          size="s"
+        <${this.tags.text} type="text" class=${this.spectrum ? '' : 'sketch-input'}
+          aria-label="WebSocket server URL"
+          size=${this.spectrum ? 'l' : 's'}
           placeholder="ws://localhost:8081"
+          ?disabled=${this.connectionPending}
           .value=${this.websocketUrl}
           @input=${this.handleWebSocketUrlChange}
-          style="width: 250px;">
-        <sketch-button size="s" variant="primary" @click=${this.connectWebSocket}>
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              this.connectWebSocket();
+            }
+          }}
+          style=${this.spectrum ? nothing : 'width: 250px;'}></${this.tags.text}>
+        <${this.tags.button} size=${this.spectrum ? 'l' : 's'} variant="primary" @click=${this.connectWebSocket}
+          ?disabled=${this.connectionPending}>
           Connect
-        </sketch-button>
+        </${this.tags.button}>
+        ${!this.isMockMode && isWebBluetoothSupported() ? html`
+          <${this.tags.button} class="connect-bluetooth" size=${this.spectrum ? 'l' : 's'} variant="secondary"
+            ?disabled=${this.connectionPending} @click=${this.connectBluetooth}>Connect Bluetooth</${this.tags.button}>
+        ` : nothing}
+        ${this.connectionPending ? html`
+          <span role="status">Connecting...</span>
+          <${this.tags.button} size=${this.spectrum ? 'l' : 's'} variant="secondary"
+            @click=${this.disconnectWebSocket}>Cancel</${this.tags.button}>
+        ` : nothing}
       </div>
+      ${this.connectionError ? html`<p class="connection-error" role="alert">${this.connectionError}</p>` : nothing}
     `;
   }
 
@@ -561,7 +848,7 @@ export class SketchatoneDashboard extends LitElement {
           underlay
           @close=${() => this.showNewConfigDialog = false}>
           <div style="padding: 16px;">
-            <input type="text" class="sketch-input"
+            <input type="text" class=${this.spectrum ? '' : 'sketch-input'}
               placeholder="my-config"
               .value=${this.newConfigName}
               @input=${(e: Event) => this.newConfigName = (e.target as HTMLInputElement).value}
@@ -683,7 +970,7 @@ export class SketchatoneDashboard extends LitElement {
         </div>
         <div class="config-editor-filename">
           <label for="config-editor-filename">Filename</label>
-          <input id="config-editor-filename" class="sketch-input" type="text"
+          <input id="config-editor-filename" class=${this.spectrum ? '' : 'sketch-input'} type="text"
             .value=${this.editorFilename} ?disabled=${busy || !this.websocketConnected}
             @input=${(e: Event) => this.editorFilename = (e.target as HTMLInputElement).value}
             @keydown=${(e: KeyboardEvent) => { if (e.key === 'Enter') this.handleRenameConfig(); }}>
@@ -889,6 +1176,25 @@ export class SketchatoneDashboard extends LitElement {
    */
   private handleMidiDevicesRefresh() {
     this.client.requestMidiDevices();
+  }
+
+  private handleUsbRescan() {
+    if (!this.websocketConnected || this.usbRescanRequest) return;
+    const requestId = `usb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    this.usbRescanRequest = requestId;
+    this.usbRescanResult = null;
+    this.usbRescanTimeout = setTimeout(() => this.finishUsbRescan({
+      requestId, success: false,
+      message: 'Rescan response timed out. Device status is unknown; check the connection and server logs.',
+    }), 15000);
+    this.client.rescanUsbDevices(requestId);
+  }
+
+  private finishUsbRescan(result: RescanUsbDevicesResult) {
+    if (this.usbRescanTimeout) clearTimeout(this.usbRescanTimeout);
+    this.usbRescanTimeout = null;
+    this.usbRescanRequest = null;
+    this.usbRescanResult = result;
   }
 
   /**
@@ -1109,10 +1415,17 @@ export class SketchatoneDashboard extends LitElement {
     const lastPlucked = this.getLastPluckedStringIndex();
     const penInRange = hasActiveConnection && (this.tabletData.x > 0 || this.tabletData.y > 0);
     const isContact = this.tabletData.pressure > 0;
+    const isPerform = this.view === 'performance';
     const dotLeft = `${(this.tabletData.x * 100).toFixed(2)}%`;
     const dotOpacity = isContact ? Math.max(0.4, this.tabletData.pressure) : 0.6;
+    const indicatorStyle = isPerform
+      ? `left: clamp(14px, ${dotLeft}, calc(100% - 14px)); --strum-pressure: ${this.tabletData.pressure}`
+      : `left: ${dotLeft}; opacity: ${dotOpacity}`;
+    const description = `Strum strings: ${notes.map(note => `${note.notation}${note.octave}`).join(', ')}. ${
+      penInRange ? (isContact ? 'Stylus touching.' : 'Stylus hovering.') : 'Stylus not detected.'
+    }`;
     return html`
-      <div class="ps-container">
+      <div class="ps-container" role=${isPerform ? 'img' : nothing} aria-label=${isPerform ? description : nothing}>
         ${Array.from({ length: stringCount }, (_, i) => {
           const leftPct = ((i + 1) / (stringCount + 1)) * 100;
           const note = notes[i];
@@ -1127,7 +1440,7 @@ export class SketchatoneDashboard extends LitElement {
         })}
         ${penInRange ? html`
           <div class="ps-indicator ${isContact ? 'contact' : 'hover'}"
-            style="left: ${dotLeft}; opacity: ${dotOpacity}"></div>
+            style=${indicatorStyle}></div>
         ` : ''}
       </div>
     `;
@@ -1212,7 +1525,797 @@ export class SketchatoneDashboard extends LitElement {
     savePanelVisibility(this.panelVisibility);
   }
 
+  private renderChordModePanel() {
+    const strummer = this.fullConfig?.strummer;
+    const harmonicContext = strummer?.harmonicContext;
+    const actionRules = strummer?.actionRules;
+    const groupRule = actionRules?.groupRules?.find(rule => rule.action?.type === 'chord-mode');
+    const group = groupRule
+      ? actionRules?.groups?.find(group => group.id === groupRule.groupId)
+      : undefined;
+
+    return html`
+      <dashboard-panel title="Chord Mode" panelId="chordModePerformance"
+        .closable=${this.view !== 'performance'} .draggable=${false} .minimizable=${false}
+        @panel-close=${() => this.handlePanelClose('chordModePerformance')}>
+        <div style="display:flex;flex-direction:column;height:100%">
+          <chord-mode-performance
+            .chordModes=${strummer?.chordModes ?? {}}
+            .modeName=${this.strummerConfig?.harmonicContextMode ?? harmonicContext?.startingMode ?? 'major'}
+            .allModeNames=${Object.keys(strummer?.chordModes ?? {})}
+            .root=${harmonicContext?.startingRoot ?? 'C'}
+            .octave=${strummer?.pitch?.startingOctave ?? 4}
+            .pitchOffset=${this.strummerConfig?.pitchOffset ?? 0}
+            .buttons=${group?.buttons ?? []}
+            .activeIndex=${this.chordModeActiveIndex}>
+          </chord-mode-performance>
+          <div style="flex:1"></div>
+          <div style="margin-top:16px">
+            ${this.renderPerformanceStrip(this.websocketConnected)}
+          </div>
+        </div>
+      </dashboard-panel>
+    `;
+  }
+
+  private renderStrumVisualizerContent(connected: boolean) {
+    return html`
+      <div class="visualizer-wrapper">
+        <strum-visualizer
+          .spectrum=${this.spectrum}
+          mode="tablet"
+          .socketMode=${connected}
+          .tabletConnected=${connected}
+          .externalTabletData=${this.tabletData}
+          .externalPressedButtons=${this.pressedButtons}
+          .stringCount=${this.strummerConfig?.notes?.length ?? 6}
+          .notes=${this.strummerConfig?.notes ?? []}
+          .externalLastPluckedString=${this.getLastPluckedStringIndex()}>
+        </strum-visualizer>
+      </div>
+      <div class="data-values compact">
+        <div class="data-item">
+          <span class="data-label">X</span>
+          <span class="data-value ${this.tabletData.x === 0 ? 'zero' : ''}">${formatValue(this.tabletData.x)}</span>
+        </div>
+        <div class="data-item">
+          <span class="data-label">Y</span>
+          <span class="data-value ${this.tabletData.y === 0 ? 'zero' : ''}">${formatValue(this.tabletData.y)}</span>
+        </div>
+        <div class="data-item">
+          <span class="data-label">Btn</span>
+          <span class="data-value ${this.pressedButtons.size > 0 ? 'active' : ''}">${this.lastPressedButton !== null ? this.lastPressedButton : '–'}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderStylusVisualizerContent(connected: boolean) {
+    return html`
+      <div class="visualizer-wrapper">
+        <tablet-visualizer
+          .spectrum=${this.spectrum}
+          mode="tilt"
+          .socketMode=${connected}
+          .tabletConnected=${connected}
+          .externalTabletData=${this.tabletData}
+          .externalPressedButtons=${this.pressedButtons}>
+        </tablet-visualizer>
+      </div>
+      <div class="data-values compact">
+        <div class="data-item">
+          <span class="data-label">Pressure</span>
+          <span class="data-value ${this.tabletData.pressure === 0 ? 'zero' : ''}">${formatValue(this.tabletData.pressure)}</span>
+        </div>
+        <div class="data-item">
+          <span class="data-label">Tilt X</span>
+          <span class="data-value ${this.tabletData.tiltX === 0 ? 'zero' : ''}">${formatValue(this.tabletData.tiltX)}</span>
+        </div>
+        <div class="data-item">
+          <span class="data-label">Tilt Y</span>
+          <span class="data-value ${this.tabletData.tiltY === 0 ? 'zero' : ''}">${formatValue(this.tabletData.tiltY)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderEventsContent(isMock = false) {
+    return html`
+      <strum-events-display
+        .events=${this.tabletEvents}
+        .isEmpty=${this.tabletEvents.length === 0}
+        .lastStrumEvent=${this.lastStrumEvent}
+        .lastChordChange=${this.lastChordChange}
+        .deviceInfo=${{ packetCount: this.packetCount, isMock, isTranslated: true }}>
+      </strum-events-display>
+    `;
+  }
+
+  private renderPerformanceDiagnosticsTabs() {
+    return viewNavigation('performance-diagnostics-tabs', 'Tablet diagnostics views', [
+      { id: 'strum', label: 'Pad' }, { id: 'tablet', label: 'Stylus' }, { id: 'events', label: 'Events' },
+    ] as const, this.performanceDiagnosticsView, view => { this.performanceDiagnosticsView = view; },
+    'performance-diagnostics-panel');
+  }
+
+  private renderCurveSettingsContent(key: 'noteVelocity' | 'noteDuration' | 'pitchBend', compact = false) {
+    const defaults = {
+      noteVelocity: {
+        label: 'Note Velocity', control: 'pressure', outputLabel: 'Velocity', color: '#51cf66',
+        config: { min: 0, max: 127, curve: 4, spread: 'direct', multiplier: 1 },
+      },
+      noteDuration: {
+        label: 'Note Duration', control: 'tiltXY', outputLabel: 'Duration', color: '#f59f00',
+        config: { min: 0.15, max: 1.5, curve: 1, spread: 'inverse', multiplier: 1 },
+      },
+      pitchBend: {
+        label: 'Pitch Bend', control: 'yaxis', outputLabel: 'Bend', color: '#339af0',
+        config: { min: -1, max: 1, curve: 4, spread: 'central', multiplier: 1 },
+      },
+    } as const;
+    const settings = defaults[key];
+    return html`
+      <curve-visualizer
+        .spectrum=${this.spectrum}
+        label=${settings.label} parameterKey=${key}
+        control=${this.fullConfig?.strummer?.[key]?.control ?? settings.control}
+        outputLabel=${settings.outputLabel} color=${settings.color} ?compact=${compact}
+        .config=${this.fullConfig?.strummer?.[key] ?? settings.config}
+        @config-change=${this.handleCurveConfigChange}
+        @control-change=${this.handleCurveControlChange}>
+      </curve-visualizer>
+    `;
+  }
+
+  private renderStrummingSettingsContent() {
+    const slideMode = this.spectrum && this.fullConfig?.strummer?.mode === 'slide';
+    const mode = html`
+        <div class="setting-row mode-setting">
+          <${this.tags.label} for="field-1">Mode</${this.tags.label}>
+          <${this.tags.picker} class=${this.spectrum ? '' : 'sketch-select'} size=${this.spectrum ? 'l' : 's'} aria-label="Mode"
+            .value=${this.fullConfig?.strummer?.mode ?? 'strum'}
+            @change=${(e: Event) => this.updateConfig('strummer.mode', fieldValue(e))} id="field-1">
+            <${this.tags.option} value="strum" ?selected=${(this.fullConfig?.strummer?.mode ?? 'strum') === 'strum'}>Strum</${this.tags.option}>
+            <${this.tags.option} value="slide" ?selected=${this.fullConfig?.strummer?.mode === 'slide'}>Slide</${this.tags.option}>
+          </${this.tags.picker}>
+        </div>
+    `;
+    const pressureSettings = html`
+        <div class="setting-row">
+          <${this.tags.label} for="field-2">Pressure Threshold</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Pressure Threshold"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumming?.pressureThreshold ?? 0.1)} step="0.01" min="0" max="1"
+            @change=${(e: Event) => this.updateConfig('strummer.strumming.pressureThreshold', Number(fieldValue(e)))} id="field-2" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-3">Pressure Buffer Size</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Pressure Buffer Size"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumming?.pressureBufferSize ?? 10)} step="1" min="2" max="40"
+            @change=${(e: Event) => this.updateConfig('strummer.strumming.pressureBufferSize', Number(fieldValue(e)))} id="field-3" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+    `;
+    const midiChannel = html`
+        <div class="setting-row">
+          <${this.tags.label} for="field-4">MIDI Channel</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="MIDI Channel"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumming?.midiChannel ?? 1)} step="1" min="1" max="16"
+            @change=${(e: Event) => this.updateConfig('strummer.strumming.midiChannel', Number(fieldValue(e)))} id="field-4" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+    `;
+    const spreadSettings = html`
+        <div class="setting-row">
+          <${this.tags.label} for="field-5">Upper Note Spread</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Upper Note Spread"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumming?.upperNoteSpread ?? 3)} step="1" min="0" max="12"
+            @change=${(e: Event) => this.updateConfig('strummer.strumming.upperNoteSpread', Number(fieldValue(e)))} id="field-5" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-6">Lower Note Spread</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Lower Note Spread"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumming?.lowerNoteSpread ?? 3)} step="1" min="0" max="12"
+            @change=${(e: Event) => this.updateConfig('strummer.strumming.lowerNoteSpread', Number(fieldValue(e)))} id="field-6" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+    `;
+    const reverseDirection = html`
+        <div class="setting-row reverse-direction-setting">
+          <${this.tags.label} for="reverse-direction">Reverse Direction</${this.tags.label}>
+          <${this.tags.switch} title="Reverse Direction" label="Reverse Direction" size=${this.spectrum ? 'l' : 'xl'}
+            id="reverse-direction"
+            ?checked=${this.fullConfig?.strummer?.strumming?.invertX ?? false}
+            @change=${(e: Event) => this.updateConfig('strummer.strumming.invertX', fieldChecked(e))}>
+          </${this.tags.switch}>
+        </div>
+    `;
+    return html`
+      <div class="settings-form strumming-settings">
+        ${this.spectrum ? html`
+          <div class="settings-fields shared-settings" role="group" aria-label="Mode and common settings">
+            ${midiChannel}
+            ${reverseDirection}
+            ${mode}
+          </div>
+          <hr class="strum-settings-divider">
+          <div class="settings-fields mode-settings" role="group" aria-label=${slideMode ? 'Slide settings' : 'Strum settings'}>
+            ${slideMode ? this.renderSlideSettingsFields() : html`${pressureSettings}${spreadSettings}`}
+          </div>
+        ` : html`${mode}${pressureSettings}${midiChannel}${spreadSettings}${reverseDirection}`}
+      </div>
+    `;
+  }
+
+  private renderStrumReleaseContent() {
+    return html`
+      <div class="settings-form">
+        <div class="setting-row">
+          <${this.tags.label} for="field-7">MIDI Note</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="MIDI Note"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumRelease?.midiNote ?? 38)} step="1" min="0" max="127"
+            @change=${(e: Event) => this.updateConfig('strummer.strumRelease.midiNote', Number(fieldValue(e)))} id="field-7" size=${this.spectrum ? 'xl' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-8">MIDI Channel</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="MIDI Channel"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumRelease?.midiChannel ?? 10)} step="1" min="1" max="16"
+            @change=${(e: Event) => this.updateConfig('strummer.strumRelease.midiChannel', Number(fieldValue(e)))} id="field-8" size=${this.spectrum ? 'xl' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-9">Max Duration</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Max Duration"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumRelease?.maxDuration ?? 0.25)} step="0.05" min="0.05" max="2"
+            @change=${(e: Event) => this.updateConfig('strummer.strumRelease.maxDuration', Number(fieldValue(e)))} id="field-9" size=${this.spectrum ? 'xl' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-10">Velocity Multiplier</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Velocity Multiplier"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.strumRelease?.velocityMultiplier ?? 1.0)} step="0.1" min="0.1" max="2"
+            @change=${(e: Event) => this.updateConfig('strummer.strumRelease.velocityMultiplier', Number(fieldValue(e)))} id="field-10" size=${this.spectrum ? 'xl' : undefined}></${this.tags.number}>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSlideContent() {
+    return html`
+      <div class="settings-form">
+        ${this.renderSlideSettingsFields()}
+      </div>
+    `;
+  }
+
+  private renderSlideSettingsFields() {
+    return html`
+        <div class="setting-row">
+          <${this.tags.label} for="field-11">Pressure Threshold</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Pressure Threshold"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.slide?.pressureThreshold ?? 0.1)} step="0.01" min="0" max="1"
+            @change=${(e: Event) => this.updateConfig('strummer.slide.pressureThreshold', Number(fieldValue(e)))} id="field-11" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-12">Max Bend (semitones)</${this.tags.label}>
+          <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Max Bend (semitones)"
+            .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.slide?.maxBendSemitones ?? 24)} step="0.5" min="1" max="48"
+            @change=${(e: Event) => this.updateConfig('strummer.slide.maxBendSemitones', Number(fieldValue(e)))} id="field-12" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+        </div>
+        <div class="setting-row">
+          <${this.tags.label} for="field-13">Pressure Modulation</${this.tags.label}>
+          <${this.tags.picker} class=${this.spectrum ? '' : 'sketch-select'} size=${this.spectrum ? 'l' : 's'} aria-label="Pressure Modulation"
+            .value=${this.fullConfig?.strummer?.slide?.pressureModulation?.type ?? 'aftertouch'}
+            @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.type', fieldValue(e))} id="field-13">
+            <${this.tags.option} value="none" ?selected=${this.fullConfig?.strummer?.slide?.pressureModulation?.type === 'none'}>None</${this.tags.option}>
+            <${this.tags.option} value="aftertouch" ?selected=${(this.fullConfig?.strummer?.slide?.pressureModulation?.type ?? 'aftertouch') === 'aftertouch'}>Aftertouch</${this.tags.option}>
+            <${this.tags.option} value="cc" ?selected=${this.fullConfig?.strummer?.slide?.pressureModulation?.type === 'cc'}>Control Change</${this.tags.option}>
+          </${this.tags.picker}>
+        </div>
+        ${this.fullConfig?.strummer?.slide?.pressureModulation?.type === 'cc' ? html`
+          <div class="setting-row">
+            <${this.tags.label} for="field-14">CC Preset</${this.tags.label}>
+            <${this.tags.picker} class=${this.spectrum ? '' : 'sketch-select'} size=${this.spectrum ? 'l' : 's'} aria-label="CC Preset"
+              .value=${String(PRESSURE_MODULATION_CC_PRESETS.find(p => p.ccNumber === (this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11))?.ccNumber ?? '')}
+              @change=${(e: Event) => {
+                const v = fieldValue(e);
+                if (v !== '') this.updateConfig('strummer.slide.pressureModulation.ccNumber', Number(v));
+              }} id="field-14">
+              ${PRESSURE_MODULATION_CC_PRESETS.map(p => html`
+                <${this.tags.option} value=${String(p.ccNumber)} ?selected=${(this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11) === p.ccNumber}>${p.label}</${this.tags.option}>
+              `)}
+              <${this.tags.option} value="" ?selected=${!PRESSURE_MODULATION_CC_PRESETS.some(p => p.ccNumber === (this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11))}>Custom</${this.tags.option}>
+            </${this.tags.picker}>
+          </div>
+          <div class="setting-row">
+            <${this.tags.label} for="field-15">CC Number</${this.tags.label}>
+            <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="CC Number"
+              .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11)} step="1" min="0" max="127"
+              @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.ccNumber', Number(fieldValue(e)))} id="field-15" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+          </div>
+        ` : ''}
+        ${(this.fullConfig?.strummer?.slide?.pressureModulation?.type ?? 'aftertouch') !== 'none' ? html`
+          <div class="setting-row">
+            <${this.tags.label} for="field-16">Modulation Min</${this.tags.label}>
+            <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Modulation Min"
+              .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.slide?.pressureModulation?.minValue ?? 0)} step="1" min="0" max="127"
+              @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.minValue', Number(fieldValue(e)))} id="field-16" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+          </div>
+          <div class="setting-row">
+            <${this.tags.label} for="field-17">Modulation Max</${this.tags.label}>
+            <${this.tags.number} type="number" class=${this.spectrum ? '' : 'sketch-input'} aria-label="Modulation Max"
+              .value=${numberValue(this.spectrum, this.fullConfig?.strummer?.slide?.pressureModulation?.maxValue ?? 127)} step="1" min="0" max="127"
+              @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.maxValue', Number(fieldValue(e)))} id="field-17" size=${this.spectrum ? 'l' : undefined}></${this.tags.number}>
+          </div>
+        ` : ''}
+    `;
+  }
+
+  private renderPerformanceStrumSettings() {
+    const tab = this.performanceStrumSettingsTab;
+    const label = STRUM_SETTINGS_TABS.find(item => item.id === tab)!.label;
+    const releaseActive = this.fullConfig?.strummer?.strumRelease?.active ?? false;
+    return html`
+      <section class="performance-strum-settings" aria-label="Strum">
+        ${viewNavigation('performance-settings-tabs', 'Strum views', STRUM_SETTINGS_TABS,
+          tab, value => { this.performanceStrumSettingsTab = value; }, 'performance-settings-panel')}
+        <div class="performance-settings-content" id="performance-settings-panel" role="tabpanel"
+          aria-labelledby=${`performance-settings-tabs-${tab}-tab`} aria-label=${label} tabindex="0">
+          ${tab === 'noteVelocity' || tab === 'noteDuration' || tab === 'pitchBend'
+            ? this.renderCurveSettingsContent(tab)
+            : html`
+                <div class="performance-settings-group">
+                  ${this.renderStrummingSettingsContent()}
+                  <section class="performance-strum-release" aria-labelledby="performance-strum-release-heading">
+                    <div class="performance-release-heading">
+                      <h2 id="performance-strum-release-heading">Strum Release</h2>
+                      <sp-action-button type="button" toggles ?selected=${releaseActive} label="Enable strum release"
+                        ?disabled=${!this.websocketConnected}
+                        @change=${(event: Event) => event.preventDefault()}
+                        @click=${() => this.updateConfig('strummer.strumRelease.active', !releaseActive)}>
+                        ${releaseActive ? 'Enabled' : 'Disabled'}
+                      </sp-action-button>
+                    </div>
+                    ${this.renderStrumReleaseContent()}
+                  </section>
+                </div>
+              `}
+        </div>
+      </section>
+    `;
+  }
+
+  private renderMidiInputContent() {
+    return html`
+      <div class="midi-panel-content">
+        <div class="midi-status-row">
+          <div class="status-badge small ${this.serverMidiConnected ? 'connected' : 'disconnected'}">
+            <span class="status-dot"></span>
+            ${this.serverMidiConnected ? 'connected' : 'disconnected'}
+          </div>
+        </div>
+        <div class="midi-notes compact">
+          <span class="midi-notes-label">Notes:</span>
+          <span class="midi-notes-value">${this.serverMidiNotes.length > 0
+            ? this.serverMidiNotes.map((n) => `${n.notation}${n.octave}`).join(', ') : '—'}</span>
+        </div>
+        <div class="midi-input-mode-row">
+          <span class="midi-notes-label">Input Mode:</span>
+          <${this.tags.picker} class=${this.spectrum ? '' : 'sketch-select'} size=${this.spectrum ? 'xl' : 's'} aria-label="Input Mode"
+            .value=${this.fullConfig?.midi?.inputMode ?? 'direct'}
+            @change=${(e: Event) => this.updateConfig('midi.inputMode', fieldValue(e))}>
+            <${this.tags.option} value="direct" ?selected=${(this.fullConfig?.midi?.inputMode ?? 'direct') === 'direct'}>Direct</${this.tags.option}>
+            <${this.tags.option} value="majorScale" ?selected=${this.fullConfig?.midi?.inputMode === 'majorScale'}>Major Scale</${this.tags.option}>
+            <${this.tags.option} value="minorScale" ?selected=${this.fullConfig?.midi?.inputMode === 'minorScale'}>Minor Scale</${this.tags.option}>
+            <${this.tags.option} value="autoScale" ?selected=${this.fullConfig?.midi?.inputMode === 'autoScale'}>Auto Scale</${this.tags.option}>
+          </${this.tags.picker}>
+        </div>
+        ${this.lastMidiPortName ? html`<div class="midi-source">from: ${this.lastMidiPortName}</div>` : ''}
+      </div>
+    `;
+  }
+
+  private renderMidiDevicesContent() {
+    return html`
+      <midi-devices-config
+        .spectrum=${this.spectrum}
+        .inputPorts=${this.midiInputPorts}
+        .outputPorts=${this.midiOutputPorts}
+        .currentInputPorts=${this.currentMidiInputPorts}
+        .currentOutputPort=${this.currentMidiOutputPort}
+        .passthroughConnections=${this.midiPassthroughConnections}
+        .loopbackInputPortIds=${this.loopbackInputPortIds}
+        @refresh-devices=${this.handleMidiDevicesRefresh}
+        @apply-devices=${this.handleMidiDevicesApply}>
+      </midi-devices-config>
+    `;
+  }
+
+  private renderPerformanceSystemView() {
+    const labels = { devices: 'MIDI', network: 'Networking', diagnostics: 'Diagnostics' } as const;
+    return html`
+      <section class="performance-system" aria-label="System">
+        <div class="system-device-actions">
+          ${viewNavigation('performance-system-tabs', 'System views',
+            (['devices', 'network', 'diagnostics'] as const).map(id => ({ id, label: labels[id] })),
+            this.performanceSystemTab, value => { this.performanceSystemTab = value; })}
+          <${this.tags.button} class="rescan-usb-devices" variant="secondary" size="xl"
+            ?disabled=${!this.websocketConnected || !!this.usbRescanRequest}
+            @click=${this.handleUsbRescan}>${this.usbRescanRequest ? 'Rescanning...' : 'Rescan USB Devices'}</${this.tags.button}>
+        </div>
+        <span class="usb-rescan-status" role="status" aria-live="polite"
+          ?hidden=${!this.usbRescanRequest && !this.usbRescanResult}>
+          ${this.usbRescanRequest ? 'Checking devices...' : this.usbRescanResult
+            ? `${this.usbRescanResult.success ? '' : 'Rescan incomplete. '}${this.usbRescanResult.message}` : ''}
+        </span>
+        ${this.performanceSystemTab === 'diagnostics' ? this.renderPerformanceDiagnosticsTabs() : ''}
+        <div class="performance-system-content">
+          <div id="performance-system-tabs-devices-panel" role="tabpanel" aria-labelledby="performance-system-tabs-devices-tab"
+            tabindex="0" ?hidden=${this.performanceSystemTab !== 'devices'}>
+            ${this.renderMidiDevicesContent()}
+            <section class="performance-midi-input" aria-labelledby="performance-midi-input-heading">
+              <h2 id="performance-midi-input-heading">MIDI Input</h2>
+              ${this.renderMidiInputContent()}
+            </section>
+          </div>
+          <div id="performance-system-tabs-network-panel" role="tabpanel" aria-labelledby="performance-system-tabs-network-tab"
+            tabindex="0" ?hidden=${this.performanceSystemTab !== 'network'}>
+            <network-settings-panel .client=${this.client} .spectrum=${true}></network-settings-panel>
+          </div>
+          <div class="performance-diagnostics" id="performance-system-tabs-diagnostics-panel" role="tabpanel"
+            aria-labelledby="performance-system-tabs-diagnostics-tab" tabindex="0"
+            ?hidden=${this.performanceSystemTab !== 'diagnostics'}>
+            <div id="performance-diagnostics-panel" role="tabpanel"
+              aria-labelledby=${`performance-diagnostics-tabs-${this.performanceDiagnosticsView}-tab`}>
+            ${this.performanceDiagnosticsView === 'strum' ? this.renderStrumVisualizerContent(this.websocketConnected)
+              : this.performanceDiagnosticsView === 'tablet' ? this.renderStylusVisualizerContent(this.websocketConnected)
+                : this.renderEventsContent(this.isMockMode)}
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  private renderActionRulesContent(mode: 'actions' | 'groups') {
+    return html`
+      <action-rules-config
+        .spectrum=${this.spectrum}
+        id=${mode === 'actions' ? 'actions-config' : 'groups-config'} mode=${mode}
+        .config=${this.getActionRulesConfig()}
+        .chordProgressions=${this.fullConfig?.strummer?.chordProgressions ?? {}}
+        .chordModes=${this.fullConfig?.strummer?.chordModes ?? {}}
+        .pressedButtons=${this.getPressedButtonIds()}
+        .triggeredActions=${mode === 'actions' ? this.triggeredActions : []}
+        .knownAuxCodes=${this.getDeviceButtonCodes()}
+        .knownKeys=${this.getDeviceKeyChars()}
+        .buttonLabels=${this.getDeviceButtonLabels()}
+        .hasPrimaryButton=${true} .hasSecondaryButton=${true}
+        @config-change=${this.handleActionRulesConfigChange}
+        @form-state-change=${(e: CustomEvent<{ open: boolean; title: string }>) => {
+          if (mode === 'actions') this.actionsFormState = e.detail;
+          else this.groupsFormState = e.detail;
+        }}>
+      </action-rules-config>
+    `;
+  }
+
+  private renderDeviceButtonsContent() {
+    return html`
+      <device-buttons-panel
+        .spectrum=${this.spectrum}
+        .buttons=${this.getDeviceButtons()}
+        .keys=${this.getDeviceKeys()}
+        .detecting=${this.detectingDeviceButtons}
+        @update-config=${this.handleDeviceButtonsUpdate}
+        @toggle-button-detection=${this.handleToggleButtonDetection}>
+      </device-buttons-panel>
+    `;
+  }
+
+  private renderChordProgressionsContent() {
+    return html`
+      <chord-progression-creator
+        .spectrum=${this.spectrum}
+        .chordProgressions=${this.fullConfig?.strummer?.chordProgressions ?? {}}
+        @progressions-change=${this.handleChordProgressionsChange}>
+      </chord-progression-creator>
+    `;
+  }
+
+  private renderPerformanceActionsView() {
+    const tab = this.performanceActionsTab;
+    const form = tab === 'actions' ? this.actionsFormState : this.groupsFormState;
+    const editor = () => tab === 'actions' ? this.actionsConfigRef : this.groupsConfigRef;
+    return html`
+      <section class="performance-actions" aria-label="Controls" ?hidden=${this.view !== 'actions'}>
+        ${viewNavigation('performance-actions-tabs', 'Controls views', [
+          { id: 'actions', label: 'Actions' }, { id: 'groups', label: 'Groups' },
+          { id: 'device-buttons', label: 'Device Buttons' },
+        ] as const, tab, value => { this.performanceActionsTab = value; })}
+        ${tab === 'actions' || tab === 'groups' ? html`
+          <div class="performance-actions-editor-toolbar">
+            ${form.open ? html`
+              <sp-action-button type="button" quiet label=${tab === 'actions' ? 'Back to actions' : 'Back to groups'}
+                @click=${() => editor()?.closeForm()}>
+                <sp-icon-chevron-left slot="icon" aria-hidden="true"></sp-icon-chevron-left>
+              </sp-action-button>
+              <span>${form.title}</span>
+            ` : html`
+              <sp-action-button type="button" class=${tab === 'actions' ? 'add-action' : ''} ?quiet=${tab === 'actions'}
+                @click=${() => tab === 'actions' ? editor()?.openAddAction() : editor()?.openAddGroup()}>
+                ${tab === 'actions' ? html`<sp-icon-add slot="icon" aria-hidden="true"></sp-icon-add>` : nothing}
+                ${tab === 'actions' ? 'Add Action' : 'Add Group'}
+              </sp-action-button>
+            `}
+          </div>
+        ` : ''}
+        <div class="performance-actions-content">
+          <div id="performance-actions-tabs-actions-panel" role="tabpanel" aria-labelledby="performance-actions-tabs-actions-tab"
+            tabindex="0" ?hidden=${tab !== 'actions'}>
+            ${this.renderActionRulesContent('actions')}
+          </div>
+          <div id="performance-actions-tabs-groups-panel" role="tabpanel" aria-labelledby="performance-actions-tabs-groups-tab"
+            tabindex="0" ?hidden=${tab !== 'groups'}>
+            ${this.renderActionRulesContent('groups')}
+          </div>
+          <div id="performance-actions-tabs-device-buttons-panel" role="tabpanel" aria-labelledby="performance-actions-tabs-device-buttons-tab"
+            tabindex="0" ?hidden=${tab !== 'device-buttons'}>
+            ${this.renderDeviceButtonsContent()}
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  private renderPerformanceChordsView() {
+    const tab = this.performanceChordsTab;
+    return html`
+      <section class="performance-chords" aria-label="Chords" ?hidden=${this.view !== 'chords'}>
+        ${viewNavigation('performance-chords-tabs', 'Chords views', [
+          { id: 'progressions', label: 'Progressions' }, { id: 'harmonics', label: 'Harmonics' },
+        ] as const, tab, value => { this.performanceChordsTab = value; })}
+        <div class="performance-chords-content">
+          <div id="performance-chords-tabs-progressions-panel" role="tabpanel" aria-labelledby="performance-chords-tabs-progressions-tab"
+            tabindex="0" ?hidden=${tab !== 'progressions'}>
+            ${this.renderChordProgressionsContent()}
+          </div>
+          <div id="performance-chords-tabs-harmonics-panel" role="tabpanel" aria-labelledby="performance-chords-tabs-harmonics-tab"
+            tabindex="0" ?hidden=${tab !== 'harmonics'}>
+            <chord-mode-editor
+              .chordModes=${this.fullConfig?.strummer?.chordModes ?? {}}
+              .protectedModes=${[
+                this.fullConfig?.strummer?.harmonicContext?.startingMode ?? 'major',
+                this.strummerConfig?.harmonicContextMode ?? this.fullConfig?.strummer?.harmonicContext?.startingMode ?? 'major',
+              ]}
+              @chord-modes-change=${(event: CustomEvent<{ chordModes: ChordModeMap }>) => this.updateConfig('strummer.chordModes', event.detail.chordModes)}>
+            </chord-mode-editor>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  private renderPerformanceView() {
+    const section = this.view === 'performance' ? 'perform' : this.view;
+    const connected = this.websocketConnected;
+    const strummer = this.fullConfig?.strummer;
+    const harmonicContext = strummer?.harmonicContext;
+    const output = this.midiOutputPorts.find(port => String(port.id) === String(this.currentMidiOutputPort));
+    const inputs = this.midiInputPorts.filter(port => this.currentMidiInputPorts.includes(port.id));
+    const midiOutput = !connected ? 'Unavailable'
+      : this.currentMidiOutputPort === null ? 'Not connected' : output?.name ?? 'Connected';
+    const midiInput = !connected ? 'Unavailable'
+      : inputs.length > 0 ? inputs.map(port => port.name).join(', ')
+        : this.serverMidiConnected ? this.lastMidiPortName ?? 'Connected' : 'Not connected';
+    const connectionLabel = this.isMockMode ? 'Mock preview' : connected
+      ? `Backend connected${this.client.transport === 'bluetooth' ? ' (Bluetooth)' : ''}` : 'Backend disconnected';
+    const host = window.location.hostname || 'Unknown';
+    const tabletStatus = !connected ? 'Unavailable' : this.tabletConnected ? 'Connected' : 'Not connected';
+    const configName = connected ? this.currentConfigName ?? 'None' : 'Unavailable';
+    const sectionLabel = section === 'perform' ? 'Perform'
+      : section === 'system' ? 'System'
+        : section === 'actions' ? 'Controls' : section === 'chords' ? 'Chords' : 'Strum';
+    const navigationItems = [
+      { label: 'Perform', section: 'perform' },
+      { label: 'Strum', section: 'strum-settings' },
+      { label: 'System', section: 'system' },
+      { label: 'Controls', section: 'actions' },
+      { label: 'Chords', section: 'chords' },
+      { label: 'Panels', section: 'panels' },
+    ] as const;
+    const footerGroups = [
+      html`
+        ${connected && !this.isMockMode ? html`
+        <sp-action-button quiet class="performance-connection connected"
+          label="Disconnect backend" aria-label="Disconnect backend"
+          title="Disconnect to choose Wi-Fi or Bluetooth" @click=${this.disconnectWebSocket}>
+          <span class="performance-status-dot" aria-hidden="true"></span>
+          <span class="performance-connection-label">${connectionLabel}</span>
+        </sp-action-button>
+        ` : html`<div class="performance-connection ${connected ? 'connected' : ''}" title=${connectionLabel}>
+          <span class="performance-status-dot" aria-hidden="true"></span>
+          <span class="performance-connection-label">${connectionLabel}</span>
+        </div>`}
+        <dl><div><dt>IP / host</dt><dd title=${host}>${host}</dd></div></dl>
+      `,
+      html`<dl>
+        <div><dt>MIDI out</dt><dd title=${midiOutput}>${midiOutput}</dd></div>
+        <div><dt>MIDI in</dt><dd title=${midiInput}>${midiInput}</dd></div>
+      </dl>`,
+      html`<dl>
+        <div><dt>Tablet</dt><dd title=${tabletStatus}>${tabletStatus}</dd></div>
+        <div><dt>Config</dt><dd title=${configName}>${configName}</dd></div>
+      </dl>`,
+    ];
+    const footerPageCount = Math.ceil(footerGroups.length / this.performanceFooterGroupsPerPage);
+
+    return html`
+      <sp-theme class="performance-theme" system="spectrum" color=${this.performanceThemeColor} scale="large">
+      <div class="dashboard performance-view">
+        <header class="performance-header">
+          <div class="performance-brand">
+            <img src="/sketchatone-logo.svg" alt="Sketchatone" width="120" height="45">
+          </div>
+          <nav class="performance-nav" aria-label="Sketchatone navigation">
+            ${navigationItems.map(item => this.renderRouteLink(item.section, item.label, item.section === section))}
+          </nav>
+          <div class="performance-header-actions">
+            <div class="performance-appearance" role="group" aria-label="Appearance">
+            <sp-action-button type="button" quiet
+              label=${this.performanceThemeColor === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title=${this.performanceThemeColor === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              @click=${() => this.setPerformanceTheme(this.performanceThemeColor === 'dark' ? 'light' : 'dark')}>
+              ${this.performanceThemeColor === 'dark'
+                ? html`<sp-icon-light slot="icon" aria-hidden="true"></sp-icon-light>`
+                : html`<sp-icon-moon slot="icon" aria-hidden="true"></sp-icon-moon>`}
+            </sp-action-button>
+            </div>
+            <sp-action-menu quiet force-popover placement="bottom-end" class="performance-menu-toggle"
+              label=${`Navigation: ${sectionLabel}`} title="Choose section" selects="single" .value=${sectionLabel}
+              ?disabled=${!connected}
+              @change=${(event: Event) => {
+                const value = (event.currentTarget as ActionMenu).value;
+                const item = navigationItems.find(item => item.label === value);
+                if (item?.section) this.selectPerformanceSection(item.section);
+              }}>
+              <span slot="label-only" class="performance-section-label">${sectionLabel}<sp-icon-chevron-down aria-hidden="true"></sp-icon-chevron-down></span>
+              ${navigationItems.map(item => html`
+                <sp-menu-item value=${item.label} aria-current=${item.section === section ? 'page' : 'false'}
+                  ?disabled=${!connected}
+                  title=${`${item.label} view`}>${item.label}</sp-menu-item>
+              `)}
+            </sp-action-menu>
+          </div>
+          ${this.performanceThemeError ? html`<p class="performance-theme-error" role="status">${this.performanceThemeError}</p>` : ''}
+        </header>
+        <main class="performance-content">
+          ${!connected ? html`
+            <section class="performance-disconnected" aria-label="Connect to Sketchatone">
+              ${this.initialConnectionPending ? html`
+                <p role="status">Checking WebSocket connection...</p>
+              ` : html`
+                <h1>Not connected</h1>
+                <p role="status">Connect to Sketchatone over Wi-Fi/WebSocket${isWebBluetoothSupported() ? ' or Bluetooth' : ''}.</p>
+                ${this.renderConnectionStatus()}
+              `}
+            </section>
+          ` : ''}
+          <div class="performance-connected-content" ?hidden=${!connected}>
+            <performance-chord-view
+              ?hidden=${section !== 'perform'}
+              .actionRules=${strummer?.actionRules ?? null}
+              .chordModes=${strummer?.chordModes ?? {}}
+              .chordProgressions=${strummer?.chordProgressions ?? {}}
+              .modeName=${this.strummerConfig?.harmonicContextMode ?? harmonicContext?.startingMode ?? 'major'}
+              .root=${harmonicContext?.startingRoot ?? 'C'}
+              .octave=${strummer?.pitch?.startingOctave ?? 4}
+              .pitchOffset=${this.strummerConfig?.pitchOffset ?? 0}
+              .connected=${connected}
+              .pressedButtons=${this.getPressedButtonIds()}
+              .activeAction=${this.performanceChordAction}
+              @group-action-change=${this.handlePerformanceGroupActionChange}
+              @performance-control-change=${this.handlePerformanceControlChange}
+              @performance-button-trigger=${this.handlePerformanceButtonTrigger}>
+            </performance-chord-view>
+            ${section === 'strum-settings' ? this.renderPerformanceStrumSettings() : ''}
+            ${section === 'system' ? this.renderPerformanceSystemView() : ''}
+            ${section === 'actions' || section === 'chords' ? html`
+              ${this.renderPerformanceActionsView()}
+              ${this.renderPerformanceChordsView()}
+            ` : ''}
+          </div>
+        </main>
+        ${connected && section === 'perform' ? html`<section class="performance-live-strum" aria-label="Live strum indicator">
+          ${this.renderPerformanceStrip(connected)}
+        </section>` : ''}
+        <footer class="performance-footer" aria-label="Connection information">
+          <sp-action-button type="button" quiet class="performance-footer-button" label="Previous connection information"
+            aria-label="Previous connection information"
+            ?hidden=${footerPageCount === 1}
+            ?disabled=${this.performanceFooterPage === 0} @click=${() => { this.performanceFooterPage--; }}>
+            <sp-icon-chevron-left slot="icon" aria-hidden="true"></sp-icon-chevron-left>
+          </sp-action-button>
+          ${footerGroups.map((group, index) => {
+            const page = Math.floor(index / this.performanceFooterGroupsPerPage);
+            return html`
+              <div class="performance-footer-page" role="group"
+                aria-label=${`Connection information, page ${page + 1} of ${footerPageCount}`}
+                ?hidden=${this.performanceFooterPage !== page}>${group}</div>
+            `;
+          })}
+          <sp-action-button type="button" quiet class="performance-footer-button next" label="Next connection information"
+            aria-label="Next connection information"
+            ?hidden=${footerPageCount === 1}
+            ?disabled=${this.performanceFooterPage === footerPageCount - 1} @click=${() => { this.performanceFooterPage++; }}>
+            <sp-icon-chevron-right slot="icon" aria-hidden="true"></sp-icon-chevron-right>
+          </sp-action-button>
+        </footer>
+      </div>
+      </sp-theme>
+    `;
+  }
+
+  private handlePerformanceGroupActionChange(event: CustomEvent<PerformanceGroupActionChange>) {
+    const actionRules = this.fullConfig?.strummer?.actionRules;
+    if (!this.websocketConnected || !actionRules) return;
+    const { ruleId, action } = event.detail;
+    this.updateConfig('strummer.actionRules', {
+      ...actionRules,
+      groupRules: actionRules.groupRules.map(rule => rule.id === ruleId ? { ...rule, action } : rule),
+    });
+    this.reapplyPerformanceChord(ruleId, undefined, action);
+  }
+
+  private handlePerformanceButtonTrigger(event: CustomEvent<PerformanceButtonTrigger>) {
+    if (!this.websocketConnected) return;
+    this.client.triggerButton(event.detail.button, event.detail.trigger);
+  }
+
+  private handlePerformanceControlChange(event: CustomEvent<PerformanceControlChange>) {
+    const strummer = this.fullConfig?.strummer;
+    if (!this.websocketConnected || !strummer) return;
+    const { control, value } = event.detail;
+    if (control === 'pitch-offset') {
+      this.updateConfig('strummer.pitch', {
+        startingOctave: strummer.pitch?.startingOctave ?? 4,
+        startingOffset: value,
+      });
+    } else {
+      this.updateConfig('strummer.harmonicContext', {
+        startingRoot: strummer.harmonicContext?.startingRoot ?? 'C',
+        startingMode: this.strummerConfig?.harmonicContextMode ?? strummer.harmonicContext?.startingMode ?? 'major',
+        [control === 'root' ? 'startingRoot' : 'startingMode']: value,
+      });
+      this.reapplyPerformanceChord(undefined, control === 'mode' ? value : undefined);
+    }
+  }
+
+  private reapplyPerformanceChord(ruleId?: string, modeName?: string, action?: GroupAction) {
+    const strummer = this.fullConfig?.strummer;
+    const rules = strummer?.actionRules;
+    const rule = rules?.groupRules.find(candidate =>
+      (!ruleId || candidate.id === ruleId) &&
+      (candidate.action.type === 'chord-mode' || candidate.action.type === 'chord-progression') &&
+      rules.groups.some(group => group.id === candidate.groupId));
+    const group = rules?.groups.find(candidate => candidate.id === rule?.groupId);
+    if (!rule || !group?.buttons.length) return;
+    const last = this.lastPerformanceChordAction;
+    let index = 0;
+    if (last?.ruleId === rule.id) {
+      const previous = last.button ? group.buttons.findIndex(button => button === last.button)
+        : last.action === 'set-chord-from-mode' ? last.params[0] : last.params[1];
+      if (typeof previous === 'number' && Number.isInteger(previous) && previous >= 0 && previous < group.buttons.length) {
+        index = previous;
+      }
+    }
+    if ((action ?? rule.action).type === 'chord-mode') {
+      const mode = modeName ?? this.strummerConfig?.harmonicContextMode ?? strummer?.harmonicContext?.startingMode ?? 'major';
+      const entries = strummer?.chordModes?.[mode];
+      if (!entries?.length) return;
+      if (index >= entries.length) index = 0;
+    }
+    this.client.triggerButton(group.buttons[index], rule.trigger ?? 'release');
+  }
+
   render() {
+    if (this.view !== 'dashboard') {
+      return this.renderPerformanceView();
+    }
     if (this.editingConfig) return this.renderConfigEditor();
     const hasActiveConnection = this.websocketConnected;
     const compact = this.isCompactMode;
@@ -1232,6 +2335,10 @@ export class SketchatoneDashboard extends LitElement {
 
     return html`
       <div class="dashboard ${compact ? 'compact' : ''}">
+        <nav class="panels-navigation" aria-label="Sketchatone navigation">
+          ${this.renderRouteLink('perform', 'Perform', false)}
+          ${this.renderRouteLink('panels', 'Panels', true)}
+        </nav>
         ${showHeader ? html`
         <!-- Header -->
         <div class="dashboard-header">
@@ -1306,7 +2413,7 @@ export class SketchatoneDashboard extends LitElement {
             <div class="config-row">
               <div class="config-management-group">
                 ${this.availableConfigs.length > 0 ? html`
-                  <select class="sketch-select"
+                  <select class=${this.spectrum ? '' : 'sketch-select'}
                     size="s"
                     .value=${this.currentConfigName ?? ''}
                     ?disabled=${!this.websocketConnected}
@@ -1342,7 +2449,9 @@ export class SketchatoneDashboard extends LitElement {
 
         ${!hasActiveConnection ? html`
           <div class="disconnected-message">
-            <p>Connect to a WebSocket server to view strummer data</p>
+            <p role="status">${this.initialConnectionPending
+              ? 'Checking WebSocket connection...'
+              : 'Connect to Sketchatone to view strummer data'}</p>
           </div>
         ` : html`
         ${compact ? html`
@@ -1441,32 +2550,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.tabletVisualizer ? html`
             <dashboard-panel title="Tablet Visualizer" panelId="tabletVisualizer" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('tabletVisualizer')}>
-              <div class="visualizer-wrapper">
-                <strum-visualizer
-                  mode="tablet"
-                  .socketMode=${hasActiveConnection}
-                  .tabletConnected=${hasActiveConnection}
-                  .externalTabletData=${this.tabletData}
-                  .externalPressedButtons=${this.pressedButtons}
-                  .stringCount=${this.strummerConfig?.notes?.length ?? 6}
-                  .notes=${this.strummerConfig?.notes ?? []}
-                  .externalLastPluckedString=${this.getLastPluckedStringIndex()}>
-                </strum-visualizer>
-              </div>
-              <div class="data-values compact">
-                <div class="data-item">
-                  <span class="data-label">X</span>
-                  <span class="data-value ${this.tabletData.x === 0 ? 'zero' : ''}">${formatValue(this.tabletData.x)}</span>
-                </div>
-                <div class="data-item">
-                  <span class="data-label">Y</span>
-                  <span class="data-value ${this.tabletData.y === 0 ? 'zero' : ''}">${formatValue(this.tabletData.y)}</span>
-                </div>
-                <div class="data-item">
-                  <span class="data-label">Btn</span>
-                  <span class="data-value ${this.pressedButtons.size > 0 ? 'active' : ''}">${this.lastPressedButton !== null ? this.lastPressedButton : '–'}</span>
-                </div>
-              </div>
+              ${this.renderStrumVisualizerContent(hasActiveConnection)}
             </dashboard-panel>
           ` : ''}
 
@@ -1474,29 +2558,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.stylusVisualizer ? html`
             <dashboard-panel title="Stylus Visualizer" panelId="stylusVisualizer" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('stylusVisualizer')}>
-              <div class="visualizer-wrapper">
-                <tablet-visualizer
-                  mode="tilt"
-                  .socketMode=${hasActiveConnection}
-                  .tabletConnected=${hasActiveConnection}
-                  .externalTabletData=${this.tabletData}
-                  .externalPressedButtons=${this.pressedButtons}>
-                </tablet-visualizer>
-              </div>
-              <div class="data-values compact">
-                <div class="data-item">
-                  <span class="data-label">Pressure</span>
-                  <span class="data-value ${this.tabletData.pressure === 0 ? 'zero' : ''}">${formatValue(this.tabletData.pressure)}</span>
-                </div>
-                <div class="data-item">
-                  <span class="data-label">Tilt X</span>
-                  <span class="data-value ${this.tabletData.tiltX === 0 ? 'zero' : ''}">${formatValue(this.tabletData.tiltX)}</span>
-                </div>
-                <div class="data-item">
-                  <span class="data-label">Tilt Y</span>
-                  <span class="data-value ${this.tabletData.tiltY === 0 ? 'zero' : ''}">${formatValue(this.tabletData.tiltY)}</span>
-                </div>
-              </div>
+              ${this.renderStylusVisualizerContent(hasActiveConnection)}
             </dashboard-panel>
           ` : ''}
 
@@ -1504,13 +2566,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.events ? html`
             <dashboard-panel title="Events" panelId="events" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('events')}>
-              <strum-events-display
-                .events=${this.tabletEvents}
-                .isEmpty=${this.tabletEvents.length === 0}
-                .lastStrumEvent=${this.lastStrumEvent}
-                .lastChordChange=${this.lastChordChange}
-                .deviceInfo=${{ packetCount: this.packetCount, isMock: false, isTranslated: true }}>
-              </strum-events-display>
+              ${this.renderEventsContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1518,17 +2574,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.noteVelocity ? html`
             <dashboard-panel title="Note Velocity" panelId="noteVelocity" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('noteVelocity')}>
-              <curve-visualizer
-                label="Note Velocity"
-                parameterKey="noteVelocity"
-                control="${this.fullConfig?.strummer?.noteVelocity?.control ?? 'pressure'}"
-                outputLabel="Velocity"
-                color="#51cf66"
-                ?compact=${compact}
-                .config=${this.fullConfig?.strummer?.noteVelocity ?? { min: 0, max: 127, curve: 4, spread: 'direct', multiplier: 1 }}
-                @config-change=${this.handleCurveConfigChange}
-                @control-change=${this.handleCurveControlChange}>
-              </curve-visualizer>
+              ${this.renderCurveSettingsContent('noteVelocity', compact)}
             </dashboard-panel>
           ` : ''}
 
@@ -1536,17 +2582,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.noteDuration ? html`
             <dashboard-panel title="Note Duration" panelId="noteDuration" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('noteDuration')}>
-              <curve-visualizer
-                label="Note Duration"
-                parameterKey="noteDuration"
-                control="${this.fullConfig?.strummer?.noteDuration?.control ?? 'tiltXY'}"
-                outputLabel="Duration"
-                color="#f59f00"
-                ?compact=${compact}
-                .config=${this.fullConfig?.strummer?.noteDuration ?? { min: 0.15, max: 1.5, curve: 1, spread: 'inverse', multiplier: 1 }}
-                @config-change=${this.handleCurveConfigChange}
-                @control-change=${this.handleCurveControlChange}>
-              </curve-visualizer>
+              ${this.renderCurveSettingsContent('noteDuration', compact)}
             </dashboard-panel>
           ` : ''}
 
@@ -1554,17 +2590,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.pitchBend ? html`
             <dashboard-panel title="Pitch Bend" panelId="pitchBend" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('pitchBend')}>
-              <curve-visualizer
-                label="Pitch Bend"
-                parameterKey="pitchBend"
-                control="${this.fullConfig?.strummer?.pitchBend?.control ?? 'yaxis'}"
-                outputLabel="Bend"
-                color="#339af0"
-                ?compact=${compact}
-                .config=${this.fullConfig?.strummer?.pitchBend ?? { min: -1, max: 1, curve: 4, spread: 'central', multiplier: 1 }}
-                @config-change=${this.handleCurveConfigChange}
-                @control-change=${this.handleCurveControlChange}>
-              </curve-visualizer>
+              ${this.renderCurveSettingsContent('pitchBend', compact)}
             </dashboard-panel>
           ` : ''}
 
@@ -1572,51 +2598,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.strummingSettings ? html`
             <dashboard-panel title="Strumming Settings" panelId="strummingSettings" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('strummingSettings')}>
-              <div class="settings-form">
-                <div class="setting-row">
-                  <label>Mode</label>
-                  <select class="sketch-select"
-                    size="s"
-                    .value=${this.fullConfig?.strummer?.mode ?? 'strum'}
-                    @change=${(e: Event) => this.updateConfig('strummer.mode', (e.target as HTMLSelectElement).value)}>
-                    <option value="strum" ?selected=${(this.fullConfig?.strummer?.mode ?? 'strum') === 'strum'}>Strum</option>
-                    <option value="slide" ?selected=${this.fullConfig?.strummer?.mode === 'slide'}>Slide</option>
-                  </select>
-                </div>
-                <div class="setting-row">
-                  <label>Pressure Threshold</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumming?.pressureThreshold ?? 0.1} step="0.01" min="0" max="1"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumming.pressureThreshold', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Pressure Buffer Size</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumming?.pressureBufferSize ?? 10} step="1" min="2" max="40"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumming.pressureBufferSize', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>MIDI Channel</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumming?.midiChannel ?? 1} step="1" min="1" max="16"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumming.midiChannel', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Upper Note Spread</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumming?.upperNoteSpread ?? 3} step="1" min="0" max="12"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumming.upperNoteSpread', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Lower Note Spread</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumming?.lowerNoteSpread ?? 3} step="1" min="0" max="12"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumming.lowerNoteSpread', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Reverse Direction</label>
-                  <sketch-switch
-
-                    ?checked=${this.fullConfig?.strummer?.strumming?.invertX ?? false}
-                    @change=${(e: Event) => this.updateConfig('strummer.strumming.invertX', (e.target as HTMLInputElement).checked)}>
-                  </sketch-switch>
-                </div>
-              </div>
+              ${this.renderStrummingSettingsContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1627,28 +2609,7 @@ export class SketchatoneDashboard extends LitElement {
               .active=${this.fullConfig?.strummer?.strumRelease?.active ?? false}
               @active-change=${(e: CustomEvent) => this.updateConfig('strummer.strumRelease.active', e.detail.active)}
               @panel-close=${() => this.handlePanelClose('strumRelease')}>
-              <div class="settings-form">
-                <div class="setting-row">
-                  <label>MIDI Note</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumRelease?.midiNote ?? 38} step="1" min="0" max="127"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumRelease.midiNote', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>MIDI Channel</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumRelease?.midiChannel ?? 10} step="1" min="1" max="16"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumRelease.midiChannel', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Max Duration</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumRelease?.maxDuration ?? 0.25} step="0.05" min="0.05" max="2"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumRelease.maxDuration', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Velocity Multiplier</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.strumRelease?.velocityMultiplier ?? 1.0} step="0.1" min="0.1" max="2"
-                    @change=${(e: Event) => this.updateConfig('strummer.strumRelease.velocityMultiplier', Number((e.target as HTMLInputElement).value))}>
-                </div>
-              </div>
+              ${this.renderStrumReleaseContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1656,63 +2617,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.slide ? html`
             <dashboard-panel title="Slide" panelId="slide" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('slide')}>
-              <div class="settings-form">
-                <div class="setting-row">
-                  <label>Pressure Threshold</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.slide?.pressureThreshold ?? 0.1} step="0.01" min="0" max="1"
-                    @change=${(e: Event) => this.updateConfig('strummer.slide.pressureThreshold', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Max Bend (semitones)</label>
-                  <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.slide?.maxBendSemitones ?? 24} step="0.5" min="1" max="48"
-                    @change=${(e: Event) => this.updateConfig('strummer.slide.maxBendSemitones', Number((e.target as HTMLInputElement).value))}>
-                </div>
-                <div class="setting-row">
-                  <label>Pressure Modulation</label>
-                  <select class="sketch-select"
-                    size="s"
-                    .value=${this.fullConfig?.strummer?.slide?.pressureModulation?.type ?? 'aftertouch'}
-                    @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.type', (e.target as HTMLSelectElement).value)}>
-                    <option value="none" ?selected=${this.fullConfig?.strummer?.slide?.pressureModulation?.type === 'none'}>None</option>
-                    <option value="aftertouch" ?selected=${(this.fullConfig?.strummer?.slide?.pressureModulation?.type ?? 'aftertouch') === 'aftertouch'}>Aftertouch</option>
-                    <option value="cc" ?selected=${this.fullConfig?.strummer?.slide?.pressureModulation?.type === 'cc'}>Control Change</option>
-                  </select>
-                </div>
-                ${this.fullConfig?.strummer?.slide?.pressureModulation?.type === 'cc' ? html`
-                  <div class="setting-row">
-                    <label>CC Preset</label>
-                    <select class="sketch-select"
-                      size="s"
-                      .value=${String(PRESSURE_MODULATION_CC_PRESETS.find(p => p.ccNumber === (this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11))?.ccNumber ?? '')}
-                      @change=${(e: Event) => {
-                        const v = (e.target as HTMLSelectElement).value;
-                        if (v !== '') this.updateConfig('strummer.slide.pressureModulation.ccNumber', Number(v));
-                      }}>
-                      ${PRESSURE_MODULATION_CC_PRESETS.map(p => html`
-                        <option value=${String(p.ccNumber)} ?selected=${(this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11) === p.ccNumber}>${p.label}</option>
-                      `)}
-                      <option value="" ?selected=${!PRESSURE_MODULATION_CC_PRESETS.some(p => p.ccNumber === (this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11))}>Custom</option>
-                    </select>
-                  </div>
-                  <div class="setting-row">
-                    <label>CC Number</label>
-                    <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.slide?.pressureModulation?.ccNumber ?? 11} step="1" min="0" max="127"
-                      @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.ccNumber', Number((e.target as HTMLInputElement).value))}>
-                  </div>
-                ` : ''}
-                ${(this.fullConfig?.strummer?.slide?.pressureModulation?.type ?? 'aftertouch') !== 'none' ? html`
-                  <div class="setting-row">
-                    <label>Modulation Min</label>
-                    <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.slide?.pressureModulation?.minValue ?? 0} step="1" min="0" max="127"
-                      @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.minValue', Number((e.target as HTMLInputElement).value))}>
-                  </div>
-                  <div class="setting-row">
-                    <label>Modulation Max</label>
-                    <input type="number" class="sketch-input" .value=${this.fullConfig?.strummer?.slide?.pressureModulation?.maxValue ?? 127} step="1" min="0" max="127"
-                      @change=${(e: Event) => this.updateConfig('strummer.slide.pressureModulation.maxValue', Number((e.target as HTMLInputElement).value))}>
-                  </div>
-                ` : ''}
-              </div>
+              ${this.renderSlideContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1733,22 +2638,7 @@ export class SketchatoneDashboard extends LitElement {
                   <sketch-icon slot="icon" name="add"></sketch-icon>
                 </sketch-button>
               `}
-              <action-rules-config
-                id="actions-config"
-                mode="actions"
-                .config=${this.getActionRulesConfig()}
-                .chordProgressions=${(this.strummerConfig?.config as any)?.strummer?.chordProgressions ?? {}}
-                .chordModes=${(this.strummerConfig?.config as any)?.strummer?.chordModes ?? {}}
-                .pressedButtons=${this.getPressedButtonIds()}
-                .triggeredActions=${this.triggeredActions}
-                .knownAuxCodes=${this.getDeviceButtonCodes()}
-                .knownKeys=${this.getDeviceKeyChars()}
-                .buttonLabels=${this.getDeviceButtonLabels()}
-                .hasPrimaryButton=${true}
-                .hasSecondaryButton=${true}
-                @config-change=${this.handleActionRulesConfigChange}
-                @form-state-change=${(e: CustomEvent) => (this.actionsFormState = e.detail)}
-              ></action-rules-config>
+              ${this.renderActionRulesContent('actions')}
             </dashboard-panel>
           ` : ''}
 
@@ -1768,21 +2658,7 @@ export class SketchatoneDashboard extends LitElement {
                   <sketch-icon slot="icon" name="add"></sketch-icon>
                 </sketch-button>
               `}
-              <action-rules-config
-                id="groups-config"
-                mode="groups"
-                .config=${this.getActionRulesConfig()}
-                .chordProgressions=${(this.strummerConfig?.config as any)?.strummer?.chordProgressions ?? {}}
-                .chordModes=${(this.strummerConfig?.config as any)?.strummer?.chordModes ?? {}}
-                .pressedButtons=${this.getPressedButtonIds()}
-                .knownAuxCodes=${this.getDeviceButtonCodes()}
-                .knownKeys=${this.getDeviceKeyChars()}
-                .buttonLabels=${this.getDeviceButtonLabels()}
-                .hasPrimaryButton=${true}
-                .hasSecondaryButton=${true}
-                @config-change=${this.handleActionRulesConfigChange}
-                @form-state-change=${(e: CustomEvent) => (this.groupsFormState = e.detail)}
-              ></action-rules-config>
+              ${this.renderActionRulesContent('groups')}
             </dashboard-panel>
           ` : ''}
 
@@ -1790,13 +2666,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.deviceButtons ? html`
             <dashboard-panel title="Device Buttons" panelId="deviceButtons" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('deviceButtons')}>
-              <device-buttons-panel
-                .buttons=${this.getDeviceButtons()}
-                .keys=${this.getDeviceKeys()}
-                .detecting=${this.detectingDeviceButtons}
-                @update-config=${this.handleDeviceButtonsUpdate}
-                @toggle-button-detection=${this.handleToggleButtonDetection}
-              ></device-buttons-panel>
+              ${this.renderDeviceButtonsContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1804,33 +2674,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.midiInput ? html`
             <dashboard-panel title="MIDI Input" panelId="midiInput" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('midiInput')}>
-              <div class="midi-panel-content">
-                <div class="midi-status-row">
-                  <div class="status-badge small ${this.serverMidiConnected ? 'connected' : 'disconnected'}">
-                    <span class="status-dot"></span>
-                    ${this.serverMidiConnected ? 'connected' : 'disconnected'}
-                  </div>
-                </div>
-                <div class="midi-notes compact">
-                  <span class="midi-notes-label">Notes:</span>
-                  <span class="midi-notes-value">${this.serverMidiNotes.length > 0
-                    ? this.serverMidiNotes.map((n) => `${n.notation}${n.octave}`).join(', ')
-                    : '—'}</span>
-                </div>
-                <div class="midi-input-mode-row">
-                  <span class="midi-notes-label">Input Mode:</span>
-                  <select class="sketch-select" size="s" .value=${this.fullConfig?.midi?.inputMode ?? 'direct'}
-                    @change=${(e: Event) => this.updateConfig('midi.inputMode', (e.target as HTMLInputElement).value)}>
-                    <option value="direct" ?selected=${(this.fullConfig?.midi?.inputMode ?? 'direct') === 'direct'}>Direct</option>
-                    <option value="majorScale" ?selected=${this.fullConfig?.midi?.inputMode === 'majorScale'}>Major Scale</option>
-                    <option value="minorScale" ?selected=${this.fullConfig?.midi?.inputMode === 'minorScale'}>Minor Scale</option>
-                    <option value="autoScale" ?selected=${this.fullConfig?.midi?.inputMode === 'autoScale'}>Auto Scale</option>
-                  </select>
-                </div>
-                ${this.lastMidiPortName ? html`
-                  <div class="midi-source">from: ${this.lastMidiPortName}</div>
-                ` : ''}
-              </div>
+              ${this.renderMidiInputContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1838,16 +2682,7 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.midiDevices ? html`
             <dashboard-panel title="MIDI Devices" panelId="midiDevices" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('midiDevices')}>
-              <midi-devices-config
-                .inputPorts=${this.midiInputPorts}
-                .outputPorts=${this.midiOutputPorts}
-                .currentInputPorts=${this.currentMidiInputPorts}
-                .currentOutputPort=${this.currentMidiOutputPort}
-                .passthroughConnections=${this.midiPassthroughConnections}
-                .loopbackInputPortIds=${this.loopbackInputPortIds}
-                @refresh-devices=${this.handleMidiDevicesRefresh}
-                @apply-devices=${this.handleMidiDevicesApply}>
-              </midi-devices-config>
+              ${this.renderMidiDevicesContent()}
             </dashboard-panel>
           ` : ''}
 
@@ -1855,52 +2690,12 @@ export class SketchatoneDashboard extends LitElement {
           ${vis.chordProgressions ? html`
             <dashboard-panel title="Chord Progressions" panelId="chordProgressions" .closable=${true} .draggable=${false} .minimizable=${false}
               @panel-close=${() => this.handlePanelClose('chordProgressions')}>
-              <chord-progression-creator
-                .chordProgressions=${(this.strummerConfig?.config as any)?.strummer?.chordProgressions ?? {}}
-                @progressions-change=${this.handleChordProgressionsChange}>
-              </chord-progression-creator>
+              ${this.renderChordProgressionsContent()}
             </dashboard-panel>
           ` : ''}
 
           <!-- Chord Mode Performance Panel -->
-          ${vis.chordModePerformance ? html`
-            ${(() => {
-              const strummer: any = (this.strummerConfig?.config as any)?.strummer ?? {};
-              const hc = strummer.harmonicContext ?? {};
-              const pitch = strummer.pitch ?? {};
-              const startingRoot: string = hc.startingRoot ?? 'C';
-              const pitchOffset: number = this.strummerConfig?.pitchOffset ?? 0;
-              const actionRules = strummer.actionRules ?? {};
-              const chordModeGroupRule = (actionRules.groupRules ?? []).find((r: any) => r.action?.type === 'chord-mode');
-              const chordModeGroup = chordModeGroupRule
-                ? (actionRules.groups ?? []).find((g: any) => g.id === chordModeGroupRule.groupId)
-                : null;
-              const chordModeButtons: string[] = chordModeGroup?.buttons ?? [];
-              const currentModeName: string = this.strummerConfig?.harmonicContextMode ?? hc.startingMode ?? 'major';
-              const allModeNames: string[] = Object.keys(strummer.chordModes ?? {});
-              return html`
-                <dashboard-panel title="Chord Mode" panelId="chordModePerformance" .closable=${true} .draggable=${false} .minimizable=${false}
-                  @panel-close=${() => this.handlePanelClose('chordModePerformance')}>
-                  <div style="display:flex;flex-direction:column;height:100%">
-                    <chord-mode-performance
-                      .chordModes=${strummer.chordModes ?? {}}
-                      .modeName=${currentModeName}
-                      .allModeNames=${allModeNames}
-                      .root=${startingRoot}
-                      .octave=${pitch.startingOctave ?? 4}
-                      .pitchOffset=${pitchOffset}
-                      .buttons=${chordModeButtons}
-                      .activeIndex=${this.chordModeActiveIndex}>
-                    </chord-mode-performance>
-                    <div style="flex:1"></div>
-                    <div style="margin-top:16px">
-                      ${this.renderPerformanceStrip(hasActiveConnection)}
-                    </div>
-                  </div>
-                </dashboard-panel>
-              `;
-            })()}
-          ` : ''}
+          ${vis.chordModePerformance ? this.renderChordModePanel() : ''}
 
           <!-- Server Settings Panel -->
           ${vis.serverSettings ? html`
@@ -1915,6 +2710,14 @@ export class SketchatoneDashboard extends LitElement {
                 @update-config=${(e: CustomEvent) => this.updateConfig(e.detail.path, e.detail.value)}
                 @restart-service=${this.handleRestartService}>
               </server-settings-panel>
+            </dashboard-panel>
+          ` : ''}
+
+          <!-- Device Network Settings Panel (device-level; not part of musical presets) -->
+          ${vis.networkSettings ? html`
+            <dashboard-panel title="Network Settings" panelId="networkSettings" .closable=${true} .draggable=${false} .minimizable=${false}
+              @panel-close=${() => this.handlePanelClose('networkSettings')}>
+              <network-settings-panel .client=${this.client}></network-settings-panel>
             </dashboard-panel>
           ` : ''}
 
