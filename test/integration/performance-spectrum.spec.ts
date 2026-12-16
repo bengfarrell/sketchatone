@@ -238,7 +238,8 @@ test('navigation stays compact and touch-friendly across phone, tablet and deskt
         expect(tabsBox.x).toBeCloseTo(navigationBox.x + padding.left);
         expect(tabsBox.width).toBeCloseTo(navigationBox.width - padding.left - padding.right);
         if (width <= 800) {
-          const bar = (await navigation.boundingBox())!;
+          const bar = (await (route === 'system'
+            ? page.locator('.system-device-actions') : navigation).boundingBox())!;
           const headerBox = (await header.boundingBox())!;
           expect(bar.x).toBeCloseTo(0);
           expect(bar.width).toBeCloseTo(width);
@@ -527,7 +528,7 @@ test('new route editors render Spectrum controls instead of legacy or native con
 });
 
 test('System USB rescan works across tabs without overflowing mobile layouts', async ({ page }) => {
-  for (const width of [320, 390, 1280]) {
+  for (const width of [320, 390, 800, 1280]) {
     await page.setViewportSize({ width, height: 568 });
     await page.goto('/system?mock=1');
     for (const tab of ['MIDI', 'Networking', 'Diagnostics']) {
@@ -535,6 +536,13 @@ test('System USB rescan works across tabs without overflowing mobile layouts', a
       const button = page.getByRole('button', { name: 'Rescan USB Devices', exact: true });
       await expect(button).toBeInViewport({ ratio: 1 });
       expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      if (width >= 800) {
+        const diagnostics = await page.getByRole('tab', { name: 'Diagnostics', exact: true }).boundingBox();
+        const rescan = await button.boundingBox();
+        expect(rescan!.x).toBeGreaterThanOrEqual(diagnostics!.x + diagnostics!.width);
+        expect(Math.abs(rescan!.y + rescan!.height / 2 - diagnostics!.y - diagnostics!.height / 2))
+          .toBeLessThanOrEqual(2);
+      }
       await button.click();
       await expect(page.locator('.usb-rescan-status')).toContainText('no USB hardware was scanned');
       await expect(button).toBeEnabled();

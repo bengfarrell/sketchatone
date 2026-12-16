@@ -213,6 +213,7 @@ async def test_lifecycle_nonblocking_failure_persists_and_wifi_independent(tmp_p
                         lambda: (False, "Missing BlueZ dependency"))
     await manager.apply()
     assert manager.status["mode"] == "starting"
+    assert manager.status["message"] == "Bluetooth client not connected."
     await manager.task
     assert manager.status["mode"] == "error"
     assert manager.status["enabled"]
@@ -496,6 +497,7 @@ async def test_backend_exports_registers_advertises_and_cleans_up(backend, monke
     gatt.call_register_application.assert_awaited_once()
     advertising.call_register_advertisement.assert_awaited_once()
     assert backend.on_status.call_args.kwargs["mode"] == "advertising"
+    assert backend.on_status.call_args.kwargs["message"] == "Bluetooth client not connected."
     assert len(backend.gatt_objects()) == 3
     await backend.stop()
     advertising.call_unregister_advertisement.assert_awaited_once()
@@ -556,7 +558,16 @@ async def test_unpaired_client_reads_subscribes_and_dispatches_without_agent(bac
     await asyncio.sleep(.01)
     assert commands == [{"type": "get-network-settings"}]
     assert backend.on_status.call_args.kwargs["mode"] == "connected"
-    assert "Open Bluetooth access" in backend.on_status.call_args.kwargs["message"]
+    assert backend.on_status.call_args.kwargs["message"] == "Bluetooth client connected."
+    await backend.stop()
+
+
+async def test_disconnect_reports_concise_bluetooth_status(backend):
+    backend.disconnect("BLE notifications stopped")
+    await asyncio.sleep(0)
+    backend.on_status.assert_awaited_once_with(
+        mode="advertising", error=None, message="Bluetooth client not connected.",
+    )
     await backend.stop()
 
 

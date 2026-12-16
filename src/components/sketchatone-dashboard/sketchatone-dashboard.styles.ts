@@ -303,7 +303,8 @@ export const styles = css`
   }
 
   @media (max-width: 800px) {
-    :is(.performance-strum-settings, .performance-system, .performance-actions, .performance-chords) > .performance-view-navigation {
+    :is(.performance-strum-settings, .performance-system, .performance-actions, .performance-chords) > .performance-view-navigation,
+    .performance-system > .system-device-actions {
       --view-navigation-surface: var(--spectrum-background-layer-2-color);
       margin-top: calc(-1 * var(--performance-content-block-padding));
       margin-inline: calc(-1 * var(--performance-content-inline-padding));
@@ -339,9 +340,17 @@ export const styles = css`
   }
 
   .usb-rescan-status {
-    flex: 1 1 200px;
+    flex-shrink: 0;
     font-size: var(--spectrum-font-size-100);
     overflow-wrap: anywhere;
+  }
+
+  .system-device-actions > .performance-view-navigation {
+    flex: 1 1 280px;
+  }
+
+  .system-device-actions > .rescan-usb-devices {
+    flex-shrink: 0;
   }
 
   .performance-actions-editor-toolbar {

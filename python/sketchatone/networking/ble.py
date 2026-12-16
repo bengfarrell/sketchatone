@@ -36,11 +36,7 @@ TX_UUID = "9f4c0003-6d8a-4f5c-9b2e-3a7d8c1e5f60"
 MAX_MESSAGE = 1024 * 1024
 STALE_SECONDS = 10
 LOG = logging.getLogger(__name__)
-OPEN_ACCESS_MESSAGE = (
-    "Open Bluetooth access: no pairing or password is required. "
-    "Nearby devices can read live data and control all dashboard settings, "
-    "including networking and service controls. BLE link encryption is not required."
-)
+NOT_CONNECTED_MESSAGE = "Bluetooth client not connected."
 
 
 def bluetooth_support():
@@ -260,7 +256,7 @@ class BluetoothManager:
             return
         await self.stop()
         await self._status(enabled=enabled, mode="starting" if enabled else "disabled",
-                           error=None, message=OPEN_ACCESS_MESSAGE if enabled else "Bluetooth is disabled.")
+                           error=None, message=NOT_CONNECTED_MESSAGE if enabled else "Bluetooth is disabled.")
         if enabled:
             self.task = asyncio.create_task(self._start())
 

@@ -78,7 +78,8 @@ All three receive the existing connection's live data, and mock events are
 identified as mock. The selected diagnostic view is remembered when switching
 System tabs. Both levels of tabs, the header, and footer stay fixed; only System
 content scrolls.
-**Rescan USB Devices**, available above every System tab, restarts enabled
+**Rescan USB Devices**, beside Diagnostics in the System tab toolbar (wrapping
+below the tabs on narrow screens), restarts enabled
 keyboard/numpad listeners and checks for a disconnected tablet. Use it after
 unplugging and reconnecting a USB number pad; no reboot is needed. The button
 shows scan progress and results, and prevents overlapping requests. Held-key

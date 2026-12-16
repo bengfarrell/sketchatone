@@ -333,8 +333,8 @@ describe('network-settings-panel', () => {
     });
     await panel.updateComplete;
     expect($<HTMLInputElement>(panel, '#bluetooth-enabled').disabled).toBe(false);
-    expect($(panel, '.bluetooth-open-warning')!.textContent).toContain('no pairing or password is required');
-    expect($(panel, '.bluetooth-open-warning')!.textContent).toContain('Any nearby device');
+    expect(panel.shadowRoot!.textContent).not.toContain('Open Bluetooth access:');
+    expect(panel.shadowRoot!.textContent).not.toContain('Keeps Wi-Fi available');
     expect($(panel, '[data-testid="network-status"]')!.textContent).toContain('reboot-required');
     expect($(panel, '[data-testid="network-status"]')!.textContent).toContain('Reboot the Pi.');
     await check(panel, '#bluetooth-enabled', true);

@@ -1929,18 +1929,19 @@ export class SketchatoneDashboard extends LitElement {
     const labels = { devices: 'MIDI', network: 'Networking', diagnostics: 'Diagnostics' } as const;
     return html`
       <section class="performance-system" aria-label="System">
-        ${viewNavigation('performance-system-tabs', 'System views',
-          (['devices', 'network', 'diagnostics'] as const).map(id => ({ id, label: labels[id] })),
-          this.performanceSystemTab, value => { this.performanceSystemTab = value; })}
         <div class="system-device-actions">
+          ${viewNavigation('performance-system-tabs', 'System views',
+            (['devices', 'network', 'diagnostics'] as const).map(id => ({ id, label: labels[id] })),
+            this.performanceSystemTab, value => { this.performanceSystemTab = value; })}
           <${this.tags.button} class="rescan-usb-devices" variant="secondary" size="xl"
             ?disabled=${!this.websocketConnected || !!this.usbRescanRequest}
             @click=${this.handleUsbRescan}>${this.usbRescanRequest ? 'Rescanning...' : 'Rescan USB Devices'}</${this.tags.button}>
-          <span class="usb-rescan-status" role="status" aria-live="polite">
-            ${this.usbRescanRequest ? 'Checking devices...' : this.usbRescanResult
-              ? `${this.usbRescanResult.success ? '' : 'Rescan incomplete. '}${this.usbRescanResult.message}` : ''}
-          </span>
         </div>
+        <span class="usb-rescan-status" role="status" aria-live="polite"
+          ?hidden=${!this.usbRescanRequest && !this.usbRescanResult}>
+          ${this.usbRescanRequest ? 'Checking devices...' : this.usbRescanResult
+            ? `${this.usbRescanResult.success ? '' : 'Rescan incomplete. '}${this.usbRescanResult.message}` : ''}
+        </span>
         ${this.performanceSystemTab === 'diagnostics' ? this.renderPerformanceDiagnosticsTabs() : ''}
         <div class="performance-system-content">
           <div id="performance-system-tabs-devices-panel" role="tabpanel" aria-labelledby="performance-system-tabs-devices-tab"

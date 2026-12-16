@@ -629,10 +629,6 @@ export class NetworkSettingsPanel extends LitElement {
               ?disabled=${!this.editable || (this.serverData?.bluetoothSupported !== true && !draft.bluetooth.enabled)}
               size=${this.spectrum ? 'xl' : undefined}></${this.tags.checkbox}>
           </div>
-          ${this.renderNotice('warning',
-            'Open Bluetooth access: no pairing or password is required, and BLE link encryption is not required. Any nearby device can read live data and use all dashboard controls, including networking and service settings. Disable Bluetooth when not needed.',
-            'bluetooth-open-warning')}
-          <div class="hint">Keeps Wi-Fi available and your phone's cellular data active. Load the dashboard over trusted HTTPS in a Web Bluetooth browser (such as Android Chrome); Safari is not supported. Tap Connect Bluetooth and select Sketchatone; no OS settings or pairing mode is needed. One connected Bluetooth peer per adapter is supported. Restoring disabled Pi Bluetooth hardware may require a reboot.</div>
           ${this.serverData?.bluetoothReason ? html`<div class="hint">${this.serverData.bluetoothReason}</div>` : nothing}
         </fieldset>
       ` : nothing}

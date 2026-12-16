@@ -10,7 +10,7 @@ from dbus_next.aio import MessageBus
 from dbus_next.constants import PropertyAccess
 from dbus_next.service import ServiceInterface, dbus_property, method
 
-from .ble import BLESession, Reassembler, SERVICE_UUID, RX_UUID, TX_UUID, OPEN_ACCESS_MESSAGE
+from .ble import BLESession, Reassembler, SERVICE_UUID, RX_UUID, TX_UUID, NOT_CONNECTED_MESSAGE
 
 LOG = logging.getLogger(__name__)
 ROOT = "/com/sketchatone/ble"
@@ -241,7 +241,7 @@ class BlueZBackend:
         self.registered_advertisement = True
         self.spawn(self._expiry())
         self.spawn(self._bus_disconnect())
-        await self.on_status(mode="advertising", error=None, message=OPEN_ACCESS_MESSAGE)
+        await self.on_status(mode="advertising", error=None, message=NOT_CONNECTED_MESSAGE)
 
     async def _refresh_devices(self):
         objects = await self.object_manager.call_get_managed_objects()
@@ -298,7 +298,7 @@ class BlueZBackend:
     async def _serve(self, session):
         try:
             await self.on_status(mode="connected", error=None,
-                                 message="Bluetooth client connected. " + OPEN_ACCESS_MESSAGE)
+                                 message="Bluetooth client connected.")
             await self.handle_client(session)
         finally:
             session.close()
@@ -327,7 +327,7 @@ class BlueZBackend:
         if not self.stopping:
             if peer and self.bus:
                 self.spawn(self._disconnect_peer(peer))
-            self.spawn(self.on_status(mode="advertising", error=None, message=OPEN_ACCESS_MESSAGE))
+            self.spawn(self.on_status(mode="advertising", error=None, message=NOT_CONNECTED_MESSAGE))
 
     async def _disconnect_peer(self, peer):
         try:
