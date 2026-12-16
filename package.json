@@ -1,6 +1,6 @@
 {
   "name": "sketchatone",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "description": "Transform your drawing tablet into an expressive MIDI instrument",
   "main": "dist/cli/index.js",
   "type": "module",
