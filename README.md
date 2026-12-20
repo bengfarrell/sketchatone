@@ -27,8 +27,8 @@ sudo ./install-sketchatone.sh
 # Or include the optional native display UI:
 sudo ./install-sketchatone.sh --with-ui --appliance
 
-# Or include the optional SSD1306 OLED with boot startup:
-sudo ./install-sketchatone.sh --with-oled --appliance
+# After installation, select option 6 for OLED installation and I2C setup:
+sudo sketchatone-configure
 
 # Run
 sketchatone
@@ -67,11 +67,16 @@ Setup changes are confirmed before applying.
 Boot changes require a later reboot. Phone tethering permissions and MIDI output
 selection remain device-specific.
 
-After installation, run the interactive configuration menu to enable optional features (USB MIDI gadget mode, autostart behavior, boot-time trimming):
+After installation, run the interactive configuration menu to enable optional features (USB MIDI gadget mode, autostart behavior, boot-time trimming, OLED display):
 
 ```bash
 sudo sketchatone-configure
 ```
+
+Configuration steps return to the menu without rebooting. Complete the steps
+you need, then select **7) Reboot** and confirm. Quitting does not reboot.
+The native UI menu likewise defers setup reboots and offers **3) Reboot**.
+Standalone setup helpers retain their own optional reboot prompts.
 
 The optional **native UI add-on** shares the core backend, presets, and networking.
 It adds Kivy/display dependencies only when selected; installing it does not
@@ -102,21 +107,29 @@ with `sudo i2cdetect -y 1` (`sudo apt install i2c-tools` if needed).
 The usual address is `0x3c`; use `--address 0x3D` if your scan shows `3d`.
 The client uses bus 1 and supports `--rotate 2` for an upside-down display.
 
-For a packaged Pi install, use the bundle installer:
+For a packaged Pi install, run the configuration menu:
 
 ```bash
-sudo bash install-sketchatone.sh --with-oled
+sudo sketchatone-configure
 ```
 
-This installs the optional `sketchatone-oled` add-on, its I2C tools and Python
-dependencies, and enables `sketchatone-oled.service` immediately and at boot.
-It can be combined with `--with-ui` and `--appliance`. I2C must already be enabled;
-the installer does not change GPIO/boot configuration or require the display to
-be present. An absent display currently causes logged errors and service retries.
+Choose **6) OLED status display**, then **1) Install / enable OLED**.
+After confirmation, this installs the optional `sketchatone-oled` add-on,
+its I2C tools and Python dependencies, enables I2C through `raspi-config` when
+needed, and enables `sketchatone-oled.service` at boot. If the I2C bus is available,
+it also starts the service immediately; otherwise it tells you to reboot when
+ready using **7) Reboot** in the main menu. Setup never reboots automatically.
+It also offers disable and status
+options. An absent display causes logged errors and service retries.
 Stop any manually launched OLED program before enabling the service.
-Normal installs without `--with-oled` do not install OLED dependencies or enable
-the display. An already-installed OLED add-on is included in subsequent upgrades
-even without the flag, with its enabled/disabled startup choice preserved.
+The release installer retains the matching add-on package locally for this menu,
+without installing OLED dependencies or enabling the display by default.
+On older installs without a retained package, re-run the updated release bundle
+installer without extra flags before using the OLED menu.
+`--with-oled` remains supported for scripted installation, but requires I2C to
+already be enabled; it does not change GPIO/boot configuration.
+An already-installed OLED add-on is included in subsequent upgrades with its
+enabled/disabled startup choice preserved.
 The installer reinstalls same-version builds so newly packaged files reach the Pi.
 
 The packaged `sketchatone-oled` launcher reads the backend's WebSocket port from

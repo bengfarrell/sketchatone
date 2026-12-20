@@ -71,12 +71,20 @@ for package in "${SELECTED[@]}"; do
 done
 # Resolve the addon and its exact-version core dependency in one transaction.
 apt install -y --reinstall --allow-downgrades "${PACKAGES[@]}"
+# Retain the optional package so the numbered configuration menu can install it later.
+OLED_DEB="$WORK/sketchatone-oled-${VERSION}.deb"
+if [ ! -f "$OLED_DEB" ]; then
+    dpkg-deb --build "$WORK/sketchatone-oled_${VERSION}_all" "$OLED_DEB"
+fi
+install -d -m 755 /opt/sketchatone/addons
+install -m 644 "$OLED_DEB" "/opt/sketchatone/addons/sketchatone-oled-${VERSION}.deb"
 if [ "$APPLIANCE" -eq 1 ]; then
     sketchatone-configure --appliance
 fi
 # Delete only the extraction directory this invocation created, never inputs.
 rm -rf "$WORK"
 echo "Sketchatone installed. Bundle and installer retained for reuse."
+echo "Configure optional OLED installation and I2C with sudo sketchatone-configure (option 6)."
 INSTALLEOF
 chmod +x dist/install-sketchatone.sh
 echo "Release: dist/$BUNDLE"

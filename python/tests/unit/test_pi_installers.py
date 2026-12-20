@@ -97,6 +97,214 @@ def test_packaging_shell_syntax(filename, delimiters):
         syntax_check(generated_script(source, delimiter))
 
 
+def test_configure_shell_syntax_and_oled_option():
+    source = (ROOT / "install-scripts/sketchatone-configure").read_text()
+    syntax_check(source)
+    assert "6) OLED status display" in source
+    assert "6) oled_menu ;;" in source
+    assert "Choose [1-7, s, q]" in source
+
+
+@pytest.mark.parametrize("installed,bus,cache", [
+    (False, False, True),
+    (False, True, True),
+    (True, False, False),
+    (True, True, False),
+    (False, False, False),
+])
+def test_oled_menu_installs_matching_package_and_configures_i2c(
+        tmp_path, installed, bus, cache):
+    result = run_oled_enable(tmp_path, installed=installed, bus=bus, cache=cache)
+    assert result.returncode == (0 if installed or cache else 1), result.stdout + result.stderr
+    if not installed and not cache:
+        assert "not available locally" in result.stdout
+        assert "raspi-config nonint" not in result.stdout
+        assert "apt install" not in result.stdout
+        assert "systemctl" not in result.stdout
+        return
+    assert ("raspi-config nonint do_i2c 0" in result.stdout) == (not bus)
+    assert ("apt install -y" in result.stdout) == (not installed)
+    if not installed:
+        assert f"sketchatone-oled-1.2.3.deb" in result.stdout
+    assert "systemctl enable sketchatone-oled.service" in result.stdout
+    assert ("systemctl restart sketchatone-oled.service" in result.stdout) == bus
+    assert ("Reboot when ready" in result.stdout) == (not bus)
+    assert "systemctl reboot" not in result.stdout
+
+
+def run_oled_enable(tmp_path, *, installed=False, bus=False, cache=True,
+                    failure="", bus_after_enable=False, installed_version="1.2.3"):
+    source = (ROOT / "install-scripts/sketchatone-configure").read_text()
+    functions = source.split("\ncheck_root\n", 1)[0]
+    addons = tmp_path / "addons"
+    addons.mkdir()
+    if cache:
+        (addons / "sketchatone-oled-1.2.3.deb").write_text("matching package")
+    bus_path = tmp_path / "i2c-1"
+    if bus:
+        bus_path.touch()
+    functions = functions.replace("/opt/sketchatone/addons", str(addons)).replace(
+        "/dev/i2c-1", str(bus_path))
+    mocks = """
+dpkg-query() {
+    if [ "${@: -1}" = sketchatone ]; then
+        [ "$FAILURE" != version ] || return 1
+        printf 1.2.3
+    else
+        [ "$INSTALLED" = 1 ] || return 1
+        printf 'install ok installed %s' "$INSTALLED_VERSION"
+    fi
+}
+raspi-config() {
+    echo "raspi-config $*"
+    [ "$FAILURE" != i2c ] || return 1
+    if [ "$BUS_AFTER_ENABLE" = 1 ]; then
+        touch "$BUS_PATH"
+    fi
+}
+apt() { echo "apt $*"; [ "$FAILURE" != apt ]; }
+systemctl() { echo "systemctl $*"; [ "$FAILURE" != "$1" ]; }
+command() {
+    [ "$FAILURE" != missing-raspi-config ] || return 1
+    builtin command "$@"
+}
+"""
+    script = functions + "\n" + mocks + "\noled_enable\n"
+    return subprocess.run(["bash"], input=script, text=True, capture_output=True, env={
+        **os.environ, "INSTALLED": str(int(installed)), "FAILURE": failure,
+        "BUS_AFTER_ENABLE": str(int(bus_after_enable)), "BUS_PATH": str(bus_path),
+        "INSTALLED_VERSION": installed_version,
+    })
+
+
+@pytest.mark.parametrize("failure", [
+    "version", "missing-raspi-config", "i2c", "apt", "enable", "restart",
+])
+def test_oled_menu_reports_failures_and_does_not_continue(tmp_path, failure):
+    result = run_oled_enable(tmp_path, failure=failure, bus=(failure == "restart"))
+    assert result.returncode != 0
+    assert "[ERROR]" in result.stdout
+    assert "[SUCCESS]" not in result.stdout
+    if failure in ("version", "missing-raspi-config", "i2c"):
+        assert "apt install" not in result.stdout
+    if failure in ("version", "missing-raspi-config", "i2c", "apt"):
+        assert "systemctl" not in result.stdout
+    if failure == "enable":
+        assert "systemctl restart" not in result.stdout
+
+
+@pytest.mark.parametrize("installed_version", ["1.2.2", "1x2x3"])
+def test_oled_menu_replaces_nonmatching_addon_version(tmp_path, installed_version):
+    result = run_oled_enable(tmp_path, installed=True, bus=True,
+                             installed_version=installed_version)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "apt install -y" in result.stdout
+    assert "sketchatone-oled-1.2.3.deb" in result.stdout
+
+
+def test_main_menu_dispatches_numbered_oled_option():
+    source = (ROOT / "install-scripts/sketchatone-configure").read_text()
+    functions = source.split("\ncheck_root\n", 1)[0]
+    mocks = "\nclear() { :; }\noled_menu() { echo oled-menu-selected; }\n"
+    result = subprocess.run(["bash", "-c", functions + mocks + "main_menu"],
+                            input="6\nq\n", text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("oled-menu-selected") == 1
+
+
+@pytest.mark.parametrize("filename,option,title", [
+    ("sketchatone-configure", "7", "Sketchatone Configuration"),
+    ("sketchatone-ui-configure", "3", "Sketchatone UI Configuration"),
+])
+@pytest.mark.parametrize("answers,reboot_status,expected_reboots,expected_menus", [
+    ("q\n", 0, 0, 1),
+    ("{option}\nn\n\nq\n", 0, 0, 2),
+    ("{option}\n\n\nq\n", 0, 0, 2),
+    ("{option}\ny\n", 0, 1, 1),
+    ("{option}\nyes\n", 0, 1, 1),
+    ("{option}\ny\n\nq\n", 1, 1, 2),
+])
+def test_configuration_reboots_only_with_explicit_confirmation(
+        filename, option, title, answers, reboot_status, expected_reboots, expected_menus):
+    source = (ROOT / "install-scripts" / filename).read_text()
+    syntax_check(source)
+    functions = source.split("\ncheck_root\n", 1)[0]
+    mocks = f"""
+clear() {{ :; }}
+systemctl() {{ echo "systemctl $*"; return {reboot_status}; }}
+"""
+    result = subprocess.run(["bash", "-c", functions + mocks + "\nmain_menu"],
+                            input=answers.format(option=option), text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("systemctl reboot") == expected_reboots
+    assert result.stdout.count(title) == expected_menus
+    assert f"{option}) Reboot" in result.stdout
+    if reboot_status and expected_reboots:
+        assert "Could not reboot" in result.stdout
+
+
+@pytest.mark.parametrize("filename,helpers,answers", [
+    ("sketchatone-configure",
+     {"sketchatone-setup-usb-gadget": "--no-reboot", "sketchatone-boot-trim": "--install"},
+     "2\ny\n\n3\n1\n\n7\nn\n\nq\n"),
+    ("sketchatone-ui-configure",
+     {"sketchatone-ui-setup-autostart": "--install --no-reboot",
+      "sketchatone-ui-boot-trim": "--install"},
+     "1\n1\n\n2\n1\n\n3\nn\n\nq\n"),
+])
+def test_multiple_configuration_steps_defer_reboots(tmp_path, filename, helpers, answers):
+    source = (ROOT / "install-scripts" / filename).read_text()
+    functions = source.split("\ncheck_root\n", 1)[0]
+    for helper in helpers:
+        path = tmp_path / helper
+        path.write_text(f'#!/bin/bash\necho "{helper} $*"\n')
+        path.chmod(0o755)
+        functions = functions.replace(f"/usr/bin/{helper}", str(path))
+    mocks = """
+clear() { :; }
+systemctl() { echo "unexpected-reboot"; return 1; }
+"""
+    result = subprocess.run(["bash", "-c", functions + mocks + "\nmain_menu"],
+                            input=answers, text=True, capture_output=True, env={
+                                **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                            })
+    assert result.returncode == 0, result.stdout + result.stderr
+    for helper, arguments in helpers.items():
+        assert result.stdout.count(f"{helper} {arguments}") == 1
+    assert "unexpected-reboot" not in result.stdout
+    assert "Reboot skipped" in result.stdout
+
+
+def test_oled_menu_starts_immediately_if_i2c_becomes_available(tmp_path):
+    result = run_oled_enable(tmp_path, bus_after_enable=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "systemctl restart sketchatone-oled.service" in result.stdout
+    assert "Reboot when ready" not in result.stdout
+
+
+@pytest.mark.parametrize("choice,expected", [
+    ("1\nn\n\n", "Skipped."),
+    ("2\n\n", "systemctl disable --now sketchatone-oled.service"),
+    ("3\n\n", "journalctl -u sketchatone-oled.service -n 20 --no-pager"),
+])
+def test_oled_submenu_cancel_disable_and_status(tmp_path, choice, expected):
+    source = (ROOT / "install-scripts/sketchatone-configure").read_text()
+    functions = source.split("\ncheck_root\n", 1)[0]
+    mocks = """
+clear() { :; }
+oled_enable() { echo "should not install"; return 1; }
+systemctl() { echo "systemctl $*"; return 3; }
+journalctl() { echo "journalctl $*"; }
+"""
+    result = subprocess.run(["bash", "-c", functions + mocks + "\noled_menu"],
+                            input=choice, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert expected in result.stdout
+    assert "should not install" not in result.stdout
+    assert "systemctl disable --now sketchatone.service" not in result.stdout
+    assert "raspi-config nonint" not in result.stdout
+
+
 def test_core_owns_private_stock_python_and_hidraw():
     source = (ROOT / "install-scripts/create-deb.sh").read_text()
     postinst = generated_script(source, "POSTINSTEOF")
@@ -248,7 +456,7 @@ def package_project():
         tools.mkdir()
         # Constrain PATH so the tree-only path is testable even on Linux.
         for name in ("bash", "dirname", "sed", "head", "mkdir", "rm", "cp",
-                     "find", "chmod", "tar", "grep", "ls", "cat", "gzip"):
+                     "find", "chmod", "tar", "grep", "ls", "cat", "gzip", "install"):
             (tools / name).symlink_to(shutil.which(name))
         npm = tools / "npm"
         npm.write_text('#!/bin/bash\nmkdir -p dist/public\necho fresh-dashboard > dist/public/index.html\n')
@@ -384,25 +592,34 @@ def test_display_launcher_rejects_invalid_shared_config(package_project, content
     (["--with-ui", "--with-oled"], False, ["sketchatone", "sketchatone-ui", "sketchatone-oled"]),
     ([], True, ["sketchatone", "sketchatone-oled"]),
 ])
+@pytest.mark.parametrize("tree_only", [False, True])
 def test_installer_selects_oled_only_when_requested_or_already_installed(
-        package_project, options, installed, expected):
+        package_project, options, installed, expected, tree_only):
     project, tools = package_project
     for package in ("sketchatone", "sketchatone-ui", "sketchatone-oled"):
         (project / f"{package}-1.2.3.deb").write_text("fake package")
     bundle = project / "sketchatone-1.2.3-pi-bundle.tar.gz"
     with tarfile.open(bundle, "w:gz") as archive:
         for package in ("sketchatone", "sketchatone-ui", "sketchatone-oled"):
-            archive.add(project / f"{package}-1.2.3.deb", arcname=f"{package}-1.2.3.deb")
+            if tree_only:
+                tree = project / f"{package}_1.2.3_all"
+                tree.mkdir()
+                (tree / "control").write_text("fake package tree")
+                archive.add(tree, arcname=tree.name)
+            else:
+                archive.add(project / f"{package}-1.2.3.deb", arcname=f"{package}-1.2.3.deb")
     calls = project / "apt-calls"
     for name, body in {
         "id": "echo 0",
         "dpkg-query": "echo 'install ok installed'" if installed else "exit 1",
         "apt": f'printf "%s\\n" "$@" > {shlex.quote(str(calls))}',
+        "dpkg-deb": '[ "$1" = --build ] || exit 1\necho "fake package" > "$3"',
     }.items():
         path = tools / name
         path.write_text("#!/bin/bash\n" + body + "\n")
         path.chmod(0o755)
     source = generated_script((ROOT / "package-for-pi.sh").read_text(), "INSTALLEOF")
+    source = source.replace("/opt/sketchatone/addons", str(project / "addons"))
     installer = project / "install-sketchatone.sh"
     installer.write_text("#!/bin/bash\nVERSION=1.2.3\n" + source)
     result = subprocess.run(["bash", str(installer), *options],
@@ -415,6 +632,11 @@ def test_installer_selects_oled_only_when_requested_or_already_installed(
         f"{package}-1.2.3.deb" for package in expected
     ]
     assert bundle.exists() and installer.exists()
+    cached = project / "addons/sketchatone-oled-1.2.3.deb"
+    assert cached.read_text().strip() == "fake package"
+    assert cached.stat().st_mode & 0o777 == 0o644
+    assert cached.parent.stat().st_mode & 0o777 == 0o755
+    assert not list(project.glob(".sketchatone-install-*"))
 
 
 @pytest.mark.parametrize("previous,enabled,commands", [

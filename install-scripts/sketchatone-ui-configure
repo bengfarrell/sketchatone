@@ -40,6 +40,8 @@ in always-on mode first; the packaged UI connects to it automatically.
 Adds the login user to render/input/video/tty for local display access.
 The core service owns device permissions and shared configuration.
 Uninstall removes UI login blocks only, leaving core service/rules intact.
+Setup returns to this menu without rebooting. Complete any other steps,
+then select Reboot when ready.
 
   1) Install autostart
   2) Uninstall autostart
@@ -53,7 +55,7 @@ HDR
     fi
     read -r -p "Choose [1-2, b]: " choice
     case "$choice" in
-        1) sketchatone-ui-setup-autostart --install ;;
+        1) sketchatone-ui-setup-autostart --install --no-reboot ;;
         2) sketchatone-ui-setup-autostart --uninstall ;;
         b|B|"") return ;;
         *) print_error "Invalid choice: $choice" ;;
@@ -72,6 +74,7 @@ ssh.service to socket activation, and patches /boot/firmware/config.txt
 and cmdline.txt for a faster boot. Intended for dedicated appliance
 installs on Pi OS Lite. Undo with
 `sudo sketchatone-ui-boot-trim --restore`.
+Reboot from the menu when all configuration steps are complete.
 
   1) Install boot-trim
   2) Restore defaults
@@ -93,6 +96,21 @@ HDR
     pause
 }
 
+reboot_menu() {
+    print_warning "Rebooting disconnects this session. Finish all configuration steps first."
+    read -r -p "Reboot the Pi now? [y/N]: " confirm
+    case "$confirm" in
+        y|Y|yes|YES)
+            if systemctl reboot; then
+                exit 0
+            fi
+            print_error "Could not reboot the Pi. See the error above."
+            ;;
+        *) print_info "Reboot skipped; you can continue configuring." ;;
+    esac
+    pause
+}
+
 main_menu() {
     while true; do
         clear
@@ -102,13 +120,15 @@ main_menu() {
 ==========================================
   1) Autostart on tty1   (fullscreen UI + always-on core service)
   2) Boot-time trimming  (faster boot on Pi OS Lite)
+  3) Reboot             (after completing configuration)
   q) Quit
 HDR
         echo ""
-        read -r -p "Choose [1-2, q]: " choice
+        read -r -p "Choose [1-3, q]: " choice
         case "$choice" in
             1) autostart_menu ;;
             2) boot_trim_menu ;;
+            3) reboot_menu ;;
             q|Q|"") echo ""; exit 0 ;;
             *) print_error "Invalid choice: $choice"; sleep 1 ;;
         esac

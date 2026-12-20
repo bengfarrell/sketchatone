@@ -63,6 +63,8 @@ usb_gadget_menu() {
 Configures the Pi's USB-C port as a USB MIDI device so it can be plugged
 into external MIDI hardware (e.g. an Akai MPC) as if it were a MIDI
 controller. Requires a Pi 4 or 5 and a reboot to take effect.
+Setup returns to this menu without rebooting. Complete any other steps,
+then select Reboot from the main menu when ready.
 HDR
     echo ""
     if [ ! -x /usr/bin/sketchatone-setup-usb-gadget ]; then
@@ -72,7 +74,7 @@ HDR
     fi
     read -r -p "Run USB MIDI gadget setup now? [y/N]: " confirm
     case "$confirm" in
-        y|Y|yes|YES) sketchatone-setup-usb-gadget ;;
+        y|Y|yes|YES) sketchatone-setup-usb-gadget --no-reboot ;;
         *) print_info "Skipped." ;;
     esac
     pause
@@ -88,6 +90,7 @@ Masks unused services (Bluetooth, ModemManager, cups, etc.), converts
 ssh.service to socket activation, and patches /boot/firmware/config.txt
 and cmdline.txt for a faster boot. Intended for dedicated appliance
 installs on Pi OS Lite. Undo with `sudo sketchatone-boot-trim --restore`.
+Reboot from the main menu when all configuration steps are complete.
 
   1) Install boot-trim
   2) Restore defaults
@@ -141,6 +144,124 @@ HDR
     pause
 }
 
+oled_enable() {
+    local version package installed
+    if ! version=$(dpkg-query -W -f='${Version}' sketchatone); then
+        print_error "Cannot determine the installed Sketchatone version."
+        return 1
+    fi
+    package="/opt/sketchatone/addons/sketchatone-oled-${version}.deb"
+    installed=0
+    if dpkg-query -W -f='${Status} ${Version}' sketchatone-oled 2>/dev/null \
+        | grep -Fxq "install ok installed $version"; then
+        installed=1
+    fi
+    if [ "$installed" -eq 0 ] && [ ! -f "$package" ]; then
+        print_error "The matching OLED add-on is not available locally."
+        print_info "Re-run the release bundle installer without extra flags, then return here."
+        return 1
+    fi
+    if [ ! -e /dev/i2c-1 ]; then
+        if ! command -v raspi-config >/dev/null 2>&1; then
+            print_error "raspi-config is missing. Enable I2C through your OS, reboot, then retry."
+            return 1
+        fi
+        if ! raspi-config nonint do_i2c 0; then
+            print_error "Could not enable I2C. Check raspi-config and retry."
+            return 1
+        fi
+    fi
+    if [ "$installed" -eq 0 ]; then
+        if ! apt install -y "$package"; then
+            print_error "OLED add-on installation failed. Fix the package error above and retry."
+            return 1
+        fi
+    fi
+    if ! systemctl enable sketchatone-oled.service; then
+        print_error "Could not enable OLED startup."
+        return 1
+    fi
+    if [ ! -e /dev/i2c-1 ]; then
+        print_warning "I2C is configured, but /dev/i2c-1 is not available yet."
+        print_info "Reboot when ready using the main menu; the OLED will start at boot."
+        return 0
+    fi
+    if ! systemctl restart sketchatone-oled.service; then
+        print_error "Could not start the OLED service. Inspect its journal for errors."
+        return 1
+    fi
+    print_success "OLED startup enabled and service started."
+    print_info "Check hardware errors with journalctl -u sketchatone-oled.service -e."
+}
+
+oled_menu() {
+    clear
+    cat << 'HDR'
+==========================================
+ OLED status display (optional)
+==========================================
+For a 128x64 SSD1306 I2C display on bus 1, address 0x3C.
+Install/enable installs the matching optional add-on and enables I2C if
+needed, then enables OLED startup. Internet access is required to install
+dependencies. A reboot may be required; setup never reboots the Pi.
+Use Reboot in the main menu after completing your configuration steps.
+Wire the display only with the Pi powered off.
+The OLED connects to the backend without changing its startup mode.
+Use always-on in Autostart mode for access without a tablet.
+
+  1) Install / enable OLED
+  2) Disable OLED startup and stop the display
+  3) Show OLED status and recent errors
+  b) Back
+HDR
+    echo ""
+    read -r -p "Choose [1-3, b]: " choice
+    case "$choice" in
+        1)
+            read -r -p "Install/enable OLED and enable I2C if needed? [y/N]: " confirm
+            case "$confirm" in
+                y|Y|yes|YES)
+                    if ! oled_enable; then
+                        print_error "OLED setup did not complete."
+                    fi
+                    ;;
+                *) print_info "Skipped." ;;
+            esac
+            ;;
+        2)
+            if ! systemctl disable --now sketchatone-oled.service; then
+                print_error "Could not disable the OLED service. Is the add-on installed?"
+            fi
+            ;;
+        3)
+            if ! systemctl status sketchatone-oled.service --no-pager; then
+                print_warning "OLED service is not active or is not installed; see status above."
+            fi
+            if ! journalctl -u sketchatone-oled.service -n 20 --no-pager; then
+                print_error "Could not read the OLED service journal."
+            fi
+            ;;
+        b|B|"") return ;;
+        *) print_error "Invalid choice: $choice" ;;
+    esac
+    pause
+}
+
+reboot_menu() {
+    print_warning "Rebooting disconnects this session. Finish all configuration steps first."
+    read -r -p "Reboot the Pi now? [y/N]: " confirm
+    case "$confirm" in
+        y|Y|yes|YES)
+            if systemctl reboot; then
+                exit 0
+            fi
+            print_error "Could not reboot the Pi. See the error above."
+            ;;
+        *) print_info "Reboot skipped; you can continue configuring." ;;
+    esac
+    pause
+}
+
 main_menu() {
     while true; do
         clear
@@ -153,11 +274,13 @@ main_menu() {
   3) Boot-time trimming  (faster boot on Pi OS Lite)
   4) Device networking  (Wi-Fi fallback and USB tethering information)
   5) Native display UI  (optional add-on configuration)
+  6) OLED status display (install, I2C setup and startup)
+  7) Reboot             (after completing configuration)
   s) Show current status
   q) Quit
 HDR
         echo ""
-        read -r -p "Choose [1-5, s, q]: " choice
+        read -r -p "Choose [1-7, s, q]: " choice
         case "$choice" in
             1) autostart_menu ;;
             2) usb_gadget_menu ;;
@@ -171,6 +294,8 @@ HDR
                     pause
                 fi
                 ;;
+            6) oled_menu ;;
+            7) reboot_menu ;;
             s|S) clear; sketchatone-setup --status; pause ;;
             q|Q|"") echo ""; exit 0 ;;
             *) print_error "Invalid choice: $choice"; sleep 1 ;;
