@@ -100,9 +100,14 @@ def test_packaging_shell_syntax(filename, delimiters):
 def test_configure_shell_syntax_and_oled_option():
     source = (ROOT / "install-scripts/sketchatone-configure").read_text()
     syntax_check(source)
-    assert "6) OLED status display" in source
-    assert "6) oled_menu ;;" in source
-    assert "Choose [1-7, s, q]" in source
+    assert "4) OLED status display" in source
+    assert "4) oled_menu ;;" in source
+    assert "5) Reboot" in source
+    assert "Choose [1-5, s, q]" in source
+    assert "Device networking" not in source
+    assert "network_menu" not in source
+    assert "Native display UI" not in source
+    assert "sketchatone-ui-configure" not in source
 
 
 @pytest.mark.parametrize("installed,bus,cache", [
@@ -202,18 +207,26 @@ def test_oled_menu_replaces_nonmatching_addon_version(tmp_path, installed_versio
     assert "sketchatone-oled-1.2.3.deb" in result.stdout
 
 
-def test_main_menu_dispatches_numbered_oled_option():
+@pytest.mark.parametrize("option,handler", [
+    ("1", "autostart_menu"),
+    ("2", "usb_gadget_menu"),
+    ("3", "boot_trim_menu"),
+    ("4", "oled_menu"),
+])
+def test_main_menu_dispatches_numbered_configuration_options(option, handler):
     source = (ROOT / "install-scripts/sketchatone-configure").read_text()
     functions = source.split("\ncheck_root\n", 1)[0]
-    mocks = "\nclear() { :; }\noled_menu() { echo oled-menu-selected; }\n"
+    mocks = f"\nclear() {{ :; }}\n{handler}() {{ echo menu-selected; }}\n"
     result = subprocess.run(["bash", "-c", functions + mocks + "main_menu"],
-                            input="6\nq\n", text=True, capture_output=True)
+                            input=f"{option}\nq\n", text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("oled-menu-selected") == 1
+    assert result.stdout.count("menu-selected") == 1
+    assert "Device networking" not in result.stdout
+    assert "Native display UI" not in result.stdout
 
 
 @pytest.mark.parametrize("filename,option,title", [
-    ("sketchatone-configure", "7", "Sketchatone Configuration"),
+    ("sketchatone-configure", "5", "Sketchatone Configuration"),
     ("sketchatone-ui-configure", "3", "Sketchatone UI Configuration"),
 ])
 @pytest.mark.parametrize("answers,reboot_status,expected_reboots,expected_menus", [
@@ -246,7 +259,7 @@ systemctl() {{ echo "systemctl $*"; return {reboot_status}; }}
 @pytest.mark.parametrize("filename,helpers,answers", [
     ("sketchatone-configure",
      {"sketchatone-setup-usb-gadget": "--no-reboot", "sketchatone-boot-trim": "--install"},
-     "2\ny\n\n3\n1\n\n7\nn\n\nq\n"),
+     "2\ny\n\n3\n1\n\n5\nn\n\nq\n"),
     ("sketchatone-ui-configure",
      {"sketchatone-ui-setup-autostart": "--install --no-reboot",
       "sketchatone-ui-boot-trim": "--install"},

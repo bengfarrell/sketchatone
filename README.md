@@ -74,14 +74,14 @@ sudo sketchatone-configure
 ```
 
 Configuration steps return to the menu without rebooting. Complete the steps
-you need, then select **7) Reboot** and confirm. Quitting does not reboot.
+you need, then select **5) Reboot** and confirm. Quitting does not reboot.
 The native UI menu likewise defers setup reboots and offers **3) Reboot**.
 Standalone setup helpers retain their own optional reboot prompts.
 
 The optional **native UI add-on** shares the core backend, presets, and networking.
 It adds Kivy/display dependencies only when selected; installing it does not
-automatically enable local-display autostart. Configure it through the main
-menu or:
+automatically enable local-display autostart. Configure it with its standalone
+menu:
 
 ```bash
 sudo sketchatone-ui-configure
@@ -113,12 +113,12 @@ For a packaged Pi install, run the configuration menu:
 sudo sketchatone-configure
 ```
 
-Choose **6) OLED status display**, then **1) Install / enable OLED**.
+Choose **4) OLED status display**, then **1) Install / enable OLED**.
 After confirmation, this installs the optional `sketchatone-oled` add-on,
 its I2C tools and Python dependencies, enables I2C through `raspi-config` when
 needed, and enables `sketchatone-oled.service` at boot. If the I2C bus is available,
 it also starts the service immediately; otherwise it tells you to reboot when
-ready using **7) Reboot** in the main menu. Setup never reboots automatically.
+ready using **5) Reboot** in the main menu. Setup never reboots automatically.
 It also offers disable and status
 options. An absent display causes logged errors and service retries.
 Stop any manually launched OLED program before enabling the service.

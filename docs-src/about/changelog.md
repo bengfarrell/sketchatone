@@ -9,9 +9,10 @@ description: Release notes and version history
 
 ### Raspberry Pi Installation and Appliance Setup
 
-- **OLED setup from the configuration menu**: Configure OLED through numbered option 6 in `sketchatone-configure`; the unified bundle installer retains its matching optional package without installing display dependencies. `--with-oled` remains supported for scripted installs
+- **OLED setup from the configuration menu**: Configure OLED through numbered option 4 in `sketchatone-configure`; the unified bundle installer retains its matching optional package without installing display dependencies. `--with-oled` remains supported for scripted installs
 - **Guided OLED setup**: The OLED menu installs/enables the optional add-on, explicitly confirms I2C enablement through `raspi-config`, and reports when a reboot is needed without rebooting automatically. Disable and status/journal options manage only the OLED service
 - **Deferred configuration reboots**: USB MIDI gadget and native UI setup defer reboot prompts when launched from configuration menus, so multiple steps can be completed in one session. Reboot is the last numbered option in both menus and requires confirmation; quitting never reboots. Standalone helpers retain their existing optional reboot prompts
+- **Focused configuration menu**: Remove the informational Device networking entry and native UI launcher from the main menu. OLED is option 4 and Reboot is option 5; networking remains in System > Networking, and native UI configuration remains available through `sudo sketchatone-ui-configure`
 - **Numeric keypad group order**: tiny fix for buttons 8 and 9 which were swapped in the default.json configuration file
 
 ## v0.4.0
